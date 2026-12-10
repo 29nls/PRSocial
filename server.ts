@@ -32,7 +32,7 @@ const server = Bun.serve({
     }
 
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      const file = Bun.file('./index.html');
+      const file = Bun.file('./public/index.html');
       return new Response(file, { headers: { 'Content-Type': 'text/html' } });
     }
 
