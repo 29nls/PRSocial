@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PR.SOCIAL Dashboard</title>
+<style>
+  :root{--bg:#0f1115;--panel:#171b22;--panel2:#1d232e;--border:#2a3140;--text:#e8ecf3;--muted:#8b95a7;--accent:#ea580c;--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--yellow:#eab308;--radius:12px}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+  .logo{font-size:24px;font-weight:800}.logo span{color:var(--accent)}
+  .logo small{font-size:12px;color:var(--muted);font-weight:400;display:block}
+  .health{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--yellow)}
+  .dot.ok{background:var(--green)}
+  .dot.bad{background:var(--red)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-bottom:18px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:18px}
+  .card h2{font-size:15px;margin-bottom:10px}
+  .card .muted{color:var(--muted);font-size:13px}
+  .stat{font-size:30px;font-weight:800;margin:4px 0}
+  label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  input,select{width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:9px 11px;font-size:14px}
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+  .btn{display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px}
+  .btn:hover{filter:brightness(1.1)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.gray{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+  .btn.blue{background:var(--blue)}
+  .btn.green{background:var(--green)}
+  .btn.sm{padding:6px 11px;font-size:13px;margin-top:0}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th{text-align:left;padding:8px 10px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border)}
+  td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  .pill{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:20px}
+  .p-green{background:#14532d;color:#4ade80}
+  .p-yellow{background:#713f12;color:#facc15}
+  .p-red{background:#7f1d1d;color:#f87171}
+  .p-blue{background:#1e3a8a;color:#93c5fd}
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);padding:12px 20px;border-radius:10px;font-size:14px;max-width:90%;z-index:50;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+  .toast.hide{display:none}
+  .toast.err{border-color:var(--red)}
+  .toast.ok{border-color:var(--green)}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .row .grow{flex:1}
+  .hidden{display:none}
+  .empty{color:var(--muted);padding:16px;text-align:center}
+  .url{word-break:break-all}
+  .timer{font-weight:700}
+  .timer.low{color:var(--red)}
+  .section{margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div>
+      <div class="logo">PR<span>.</span>SOCIAL <span style="font-size:13px;vertical-align:super">API</span></div>
+      <small>Worker API dashboard — ambil order, kerjakan, dapat bayaran.</small>
+    </div>
+    <div class="health"><span id="healthDot" class="dot"></span><span id="healthText">Memuat status…</span></div>
+  </header>
+
+  <!-- Ringkasan -->
+  <div class="grid">
+    <div class="card">
+      <h2>Akun terhubung</h2>
+      <div class="stat" id="statAccounts">–</div>
+      <div class="muted" id="statAccountsSub">–</div>
+    </div>
+    <div class="card">
+      <h2>Order terbuka sekarang</h2>
+      <div class="stat" id="statOpen">–</div>
+      <div class="muted" id="statOpenSub">Dari semua layanan</div>
+    </div>
+    <div class="card">
+      <h2>Reward tertinggi</h2>
+      <div class="stat" id="statReward">–</div>
+      <div class="muted" id="statRewardSub">Per aksi (USD)</div>
+    </div>
+  </div>
+
+  <!-- Layanan -->
+  <section class="card section">
+    <div class="row" style="justify-content:space-between">
+      <h2>Layanan tersedia</h2>
+      <button class="btn gray sm" id="btnRefreshServices" type="button">↻ Muat ulang</button>
+    </div>
+    <div id="servicesBox" class="empty">Memuat…</div>
+  </section>
+
+  <!-- Akun -->
+  <section class="card section">
+    <h2>Link akun baru</h2>
+    <p class="muted">Username Instagram (tanpa @), atau URL profil. Akun harus sudah dilepas dari profil situs PR.SOCIAL.</p>
+    <label for="newUsernames">Username (pisahkan dengan koma untuk banyak akun)</label>
+    <input id="newUsernames" type="text" placeholder="hujansegerareda">
+    <div class="row">
+      <button class="btn" id="btnLink" type="button">Link akun</button>
+    </div>
+    <div id="linkResult" class="muted" style="margin-top:10px"></div>
+  </section>
+
+  <section class="card section">
+    <div class="row" style="justify-content:space-between">
+      <h2>Daftar akun</h2>
+      <button class="btn gray sm" id="btnRefreshAccounts" type="button">↻ Muat ulang</button>
+    </div>
+    <div id="accountsBox" class="empty">Memuat…</div>
+  </section>
+
+  <!-- Ambil order -->
+  <section class="card section">
+    <h2>Ambil order</h2>
+    <div class="row">
+      <div class="grow">
+        <label for="selService">Layanan</label>
+        <select id="selService"></select>
+      </div>
+      <div class="grow">
+        <label for="selAccount">Akun</label>
+        <select id="selAccount"></select>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn blue" id="btnGetOrder" type="button">Ambil 1 order untuk akun ini</button>
+      <button class="btn" id="btnGetOrders" type="button" title="Ambil banyak order sekaligus untuk akun bebas">Ambil batch (hingga 50)</button>
+    </div>
+    <p class="muted" style="margin-top:8px">Order berlaku 600 detik. Kerjakan dulu di aplikasi Instagram, lalu konfirmasi di bawah. Jeda antar-aksi disarankan 15 detik.</p>
+    <div id="autoBox" style="margin-top:14px;border-top:1px solid var(--border, #ddd);padding-top:12px">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0;font-size:15px">Mode otomatis</h3>
+        <span id="autoState" class="muted">Mati</span>
+      </div>
+      <p class="muted">Dashboard ambil order untuk akun terpilih, tampilkan target-nya, dan tunggu kamu klik <b>Sudah saya kerjakan</b>. Lalu dashboard lapor sendiri dan ambil order berikut setelah jeda layanan selesai. Dashboard tidak like/follow sendiri dan tidak klik Selesai sendiri.</p>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-top:8px"><input type="checkbox" id="autoNotify" checked style="width:auto"> Notifikasi browser + suara saat order menunggu dan cooldown selesai</label>
+      <div id="autoNotifyStatus" class="muted" style="margin-top:4px"></div>
+      <div class="row">
+        <button class="btn green" id="btnAutoStart" type="button">Mulai otomatis</button>
+        <button class="btn gray" id="btnAutoStop" type="button" disabled>Berhenti</button>
+        <button class="btn" id="btnAutoDone" type="button" disabled>Sudah saya kerjakan</button>
+      </div>
+      <div id="autoLog" class="muted" style="margin-top:8px;white-space:pre-line">Belum ada aktivitas otomatis.</div>
+    </div>
+  </section>
+
+  <!-- Assignment aktif -->
+  <section class="card section">
+    <h2>Assignment aktif</h2>
+    <div id="assignBox" class="empty">Belum ada assignment.</div>
+  </section>
+
+  <!-- Catatan penghasilan lokal -->
+  <section class="card section">
+    <h2>Catatan penghasilan lokal (estimasi)</h2>
+    <p class="muted">Catatan ini dibuat di browser ini dari laporan yang diterima server. <b>Ini bukan saldo resmi.</b> Saldo resmi hanya ada di akun PR.SOCIAL kamu. Untuk order yang masih <i>on_check</i>, angka memakai reward order saat diambil dan belum tentu dibayar bila pemeriksaan gagal.</p>
+    <div class="row" style="margin-top:10px">
+      <div><div class="muted">Estimasi hari ini</div><div class="stat" id="earningsToday">$0.00000</div></div>
+      <div><div class="muted">Laporan berhasil hari ini</div><div class="stat" id="earningsCountToday">0</div></div>
+      <div class="grow"></div>
+      <button class="btn gray sm" id="btnClearEarnings" type="button">Hapus catatan lokal</button>
+    </div>
+    <div id="earningsBox" class="empty" style="margin-top:10px">Belum ada laporan berhasil yang dicatat di browser ini.</div>
+  </section>
+
+  <!-- Website Traffic -->
+  <section class="card section">
+    <div class="row" style="justify-content:space-between">
+      <h2>Website Traffic</h2>
+      <button class="btn gray sm" id="btnRefreshTraffic" type="button">↻ Muat ulang semua</button>
+    </div>
+    <p class="muted">Traffic diambil utuh per order: ambil order → take → kirim kunjungan → report → selesai (done) atau release untuk kembalikan ke daftar.</p>
+    <div id="trafficAlert" class="hidden" style="margin-top:10px;border:1px solid var(--yellow);background:#2a2103;padding:10px 12px;border-radius:8px;font-size:13.5px"></div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">Layanan traffic</h3>
+    <div id="trafficServicesBox" class="empty">Memuat…</div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">Ambil order traffic</h3>
+    <label for="trafficServiceIds">Service ID (kosongkan = semua, atau pisahkan dengan koma)</label>
+    <input id="trafficServiceIds" type="text" placeholder="630,4920">
+    <div class="row">
+      <button class="btn blue" id="btnTrafficOrders" type="button">Muat order terbuka</button>
+    </div>
+    <div id="trafficOrdersBox" class="empty" style="margin-top:10px">Belum dimuat.</div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">Order yang saya ambil (taken)</h3>
+    <div id="trafficTakenBox" class="empty">Memuat…</div>
+  </section>
+
+</div>
+
+<div id="toast" class="toast hide"></div>
+
+<script>
+// API key tidak ada di browser. Server proxy (server.ts) yang menambahkan token.
+const BASE = '/api/v1';
+let accounts = [];
+let services = [];
+let assignments = []; // {order_id, url, account, serviceName, reward, deadline, mode}
+
+// Assignment disimpan di localStorage agar tidak hilang saat halaman dimuat ulang.
+// Hanya assignment yang belum kedaluwarsa yang dipulihkan.
+const ASSIGN_KEY = 'prsocial.assignments';
+// Keadaan mode otomatis juga disimpan agar bisa dilanjutkan setelah reload.
+const AUTO_KEY = 'prsocial.auto';
+// Catatan penghasilan lokal: hanya estimasi dari laporan yang diterima server.
+// Ini bukan saldo resmi PR.SOCIAL.
+const EARNINGS_KEY = 'prsocial.earnings';
+
+function saveAssignments() {
+  try { localStorage.setItem(ASSIGN_KEY, JSON.stringify(assignments)); } catch (e) {}
+}
+
+function loadAssignments() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ASSIGN_KEY));
+    if (Array.isArray(saved)) assignments = saved;
+  } catch (e) {}
+  const now = Date.now();
+  assignments = assignments.filter(a => a && a.deadline > now);
+}
+
+let earnings = []; // {date, account, order_id, reward, ts}
+
+function earningsDateKey(ts) {
+  const d = new Date(ts);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function loadEarnings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(EARNINGS_KEY));
+    if (Array.isArray(saved)) earnings = saved;
+  } catch (e) {}
+}
+
+function saveEarnings() {
+  try { localStorage.setItem(EARNINGS_KEY, JSON.stringify(earnings)); } catch (e) {}
+}
+
+function recordEarning(account, reward, order_id) {
+  if (!account) return;
+  if (earnings.some(e => e.order_id === order_id && e.account === account)) return;
+  const now = Date.now();
+  earnings.push({ date: earningsDateKey(now), account, order_id, reward: Number(reward || 0), ts: now });
+  saveEarnings();
+  renderEarnings();
+}
+
+function renderEarnings() {
+  const box = document.getElementById('earningsBox');
+  if (!box) return;
+  const today = earningsDateKey(Date.now());
+  const todayRows = earnings.filter(e => e.date === today);
+  const todayEl = document.getElementById('earningsToday');
+  const countEl = document.getElementById('earningsCountToday');
+  if (todayEl) todayEl.textContent = fmtUSD(todayRows.reduce((sum, e) => sum + Number(e.reward || 0), 0));
+  if (countEl) countEl.textContent = todayRows.length;
+  if (!earnings.length) { box.innerHTML = '<div class="empty">Belum ada laporan berhasil yang dicatat di browser ini.</div>'; return; }
+  const groups = new Map();
+  for (const e of earnings) {
+    const key = e.date + '|' + e.account;
+    const g = groups.get(key) || { date: e.date, account: e.account, count: 0, total: 0 };
+    g.count++; g.total += Number(e.reward || 0);
+    groups.set(key, g);
+  }
+  const rows = [...groups.values()].sort((a, b) => b.date.localeCompare(a.date) || a.account.localeCompare(b.account));
+  box.innerHTML = '<table><thead><tr><th>Tanggal</th><th>Akun</th><th>Laporan berhasil</th><th>Estimasi total</th></tr></thead><tbody>' +
+    rows.map(g => '<tr><td>' + esc(g.date) + '</td><td>@' + esc(g.account) + '</td><td>' + g.count + '</td><td>' + fmtUSD(g.total) + '</td></tr>').join('') +
+    '</tbody></table><p class="muted" style="margin-top:8px">Estimasi lokal saja, bukan saldo resmi. Saldo resmi hanya di PR.SOCIAL.</p>';
+}
+
+function saveAutoState() {
+  try {
+    const state = {
+      on: autoOn,
+      account: autoOn ? (autoCurrent ? autoCurrent.account : document.getElementById('selAccount').value) : '',
+      serviceId: autoOn ? (autoServiceId || +document.getElementById('selService').value) : 0,
+      current: autoCurrent ? { order_id: autoCurrent.order_id, account: autoCurrent.account } : null,
+      stats: autoStats,
+      log: autoLogLines,
+      cooldownUntil: autoCooldownUntil || 0,
+    };
+    localStorage.setItem(AUTO_KEY, JSON.stringify(state));
+  } catch (e) {}
+}
+
+function loadAutoState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(AUTO_KEY));
+    if (saved && saved.on && (saved.current || saved.cooldownUntil)) return saved;
+  } catch (e) {}
+  return null;
+}
+
+function clearAutoState() {
+  try { localStorage.removeItem(AUTO_KEY); } catch (e) {}
+}
+
+function toast(msg, kind) {
+  const t = document.getElementById('toast');
+  t.className = 'toast ' + (kind || '');
+  t.textContent = msg;
+  clearTimeout(t._hide);
+  t._hide = setTimeout(() => t.classList.add('hide'), 4500);
+}
+
+async function api(path, opts) {
+  const res = await fetch(BASE + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  let data;
+  try { data = await res.json(); } catch { throw new Error('Server membalas bukan JSON (HTTP ' + res.status + ')'); }
+  if (data.error) {
+    const e = new Error(errText(data));
+    e.code = data.error;
+    e.retry_after = data.retry_after != null ? +data.retry_after : null;
+    throw e;
+  }
+  return data;
+}
+
+function errText(d) {
+  const map = {
+    flood: 'Terlalu cepat / cooldown. Tunggu ' + (d.retry_after || '?') + ' detik.',
+    empty: 'Tidak ada order sekarang untuk akun ini. Coba lagi nanti.',
+    account_not_confirmed: 'Akun belum terkonfirmasi. Kerjakan 1 like dulu (order like pertama = ujian).',
+    account_check_pending: 'Akun masih menunggu cek kualitas.',
+    account_check_failed: 'Akun gagal cek kualitas, tidak dapat order.',
+    account_not_linked: 'Akun tidak terhubung ke key ini.',
+    service_id_invalid: 'Layanan tidak valid. Muat ulang daftar layanan.',
+    order_not_taken: 'Assignment sudah kedaluwarsa atau sudah dilaporkan.',
+    account_limit: 'Akun sudah mencapai pace. Tunggu ' + (d.retry_after || '?') + ' detik.',
+    account_paused: 'Akun sedang istirahat. Tunggu ' + (d.retry_after || '?') + ' detik.',
+    platform_not_allowed: 'Fitur traffic belum diaktifkan untuk key ini. Minta tim PR.SOCIAL aktifkan traffic (Support).',
+    traffic_not_on_key: 'Fitur traffic belum aktif di key ini.',
+    order_closed: 'Order sudah ditutup/dibatalkan. Berhenti mengerjakan; yang sudah dilaporkan tetap dibayar.',
+    order_taken: 'Order sudah diambil key lain.',
+    order_not_found: 'Order tidak ditemukan.',
+    delivered_went_down: 'Angka delivered lebih kecil dari laporan sebelumnya.',
+    api_token_invalid: 'Token API tidak valid.',
+  };
+  return map[d.error] || ('Error: ' + JSON.stringify(d));
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtUSD(n) { return '$' + Number(n || 0).toFixed(5); }
+
+// ---------- Health ----------
+async function loadHealth() {
+  const dot = document.getElementById('healthDot');
+  const txt = document.getElementById('healthText');
+  try {
+    const h = await (await fetch(BASE + '/health')).json();
+    if (h.ok) { dot.className = 'dot ok'; txt.textContent = 'API sehat · v' + h.version + (h.redis ? ' · engine aktif' : ' · engine mati'); }
+    else { dot.className = 'dot bad'; txt.textContent = 'API bermasalah'; }
+  } catch { dot.className = 'dot bad'; txt.textContent = 'Tidak bisa terhubung ke API'; }
+}
+
+// ---------- Services ----------
+async function loadServices() {
+  const box = document.getElementById('servicesBox');
+  try {
+    const d = await api('/services');
+    services = d.services || [];
+    if (!services.length) { box.innerHTML = '<div class="empty">Tidak ada layanan.</div>'; return; }
+    let open = 0, best = null;
+    for (const s of services) { open += s.available || 0; if (!best || s.reward > best.reward) best = s; }
+    document.getElementById('statOpen').textContent = open;
+    document.getElementById('statReward').textContent = best ? fmtUSD(best.reward) : '–';
+    document.getElementById('statRewardSub').textContent = best ? best.name + ' (per aksi)' : '–';
+
+    box.innerHTML = '<table><thead><tr><th>Layanan</th><th>Platform</th><th>Aksi</th><th>Reward / aksi</th><th>Order terbuka</th><th>Jeda</th></tr></thead><tbody>' +
+      services.map(s => '<tr><td>' + esc(s.name) + '</td><td>' + esc(s.platform) + '</td><td>' + esc(s.action) + '</td><td>' + fmtUSD(s.reward) + '</td><td>' + (s.available || 0) + '</td><td>' + (s.delay || 0) + ' dtk</td></tr>').join('') +
+      '</tbody></table>';
+
+    const sel = document.getElementById('selService');
+    sel.innerHTML = services.map(s => '<option value="' + s.service_id + '">' + esc(s.name) + ' — ' + fmtUSD(s.reward) + ' (' + (s.available || 0) + ' terbuka)</option>').join('');
+  } catch (e) { box.innerHTML = '<div class="empty">Gagal memuat layanan: ' + esc(e.message) + '</div>'; }
+}
+
+// ---------- Accounts ----------
+async function loadAccounts() {
+  const box = document.getElementById('accountsBox');
+  try {
+    const d = await api('/accounts?limit=500');
+    accounts = d.accounts || [];
+    document.getElementById('statAccounts').textContent = d.total;
+    document.getElementById('statAccountsSub').textContent = accounts.filter(a => a.status === 'active').length + ' aktif';
+    if (!accounts.length) { box.innerHTML = '<div class="empty">Belum ada akun terhubung. Link akun di atas.</div>'; }
+    else {
+      box.innerHTML = '<table><thead><tr><th>Username</th><th>Platform</th><th>Status</th><th>Cek kualitas</th><th>Status konfirmasi</th><th>Tugas selesai</th><th></th></tr></thead><tbody>' +
+        accounts.map(a => {
+          const conf = a.confirm ? a.confirm.state : 'n/a';
+          const confCls = conf === 'confirmed' ? 'p-green' : (conf === 'none' || conf === 'failed' ? 'p-yellow' : 'p-blue');
+          return '<tr><td>@' + esc(a.username) + '</td><td>' + esc(a.platform) + '</td>' +
+            '<td>' + (a.status === 'active' ? '<span class="pill p-green">active</span>' : '<span class="pill p-red">' + esc(a.status) + '</span>') + '</td>' +
+            '<td>' + esc(a.check_status || '–') + '</td>' +
+            '<td><span class="pill ' + confCls + '">' + esc(conf) + '</span></td>' +
+            '<td>' + (a.tasks_completed || 0) + '</td>' +
+            '<td><button class="btn gray sm" type="button" data-unlink="' + esc(a.username) + '" data-platform="' + esc(a.platform) + '">Lepas</button></td></tr>';
+        }).join('') + '</tbody></table>';
+      box.querySelectorAll('[data-unlink]').forEach(b => b.addEventListener('click', () => unlinkAccount(b.dataset.platform, b.dataset.unlink)));
+    }
+    const sel = document.getElementById('selAccount');
+    const prev = sel.value;
+    const actives = accounts.filter(a => a.status === 'active');
+    sel.innerHTML = actives.length
+      ? actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + ' (' + esc(a.platform) + ')</option>').join('')
+      : '<option value="">— tidak ada akun aktif —</option>';
+    if (prev && actives.some(a => a.username === prev)) sel.value = prev;
+  } catch (e) { box.innerHTML = '<div class="empty">Gagal memuat akun: ' + esc(e.message) + '</div>'; }
+}
+
+async function linkAccounts() {
+  const input = document.getElementById('newUsernames');
+  const out = document.getElementById('linkResult');
+  const names = input.value.split(',').map(s => s.trim()).filter(Boolean);
+  if (!names.length) { toast('Isi username dulu.', 'err'); return; }
+  const btn = document.getElementById('btnLink');
+  btn.disabled = true; btn.textContent = 'Menghubungkan…';
+  try {
+    const d = await api('/accounts/add', { method: 'POST', body: JSON.stringify({ platform: 'instagram', usernames: names }) });
+    const parts = ['ditambah: ' + (d.added || 0)];
+    if (d.reactivated) parts.push('tersambung lagi: ' + d.reactivated);
+    if (d.taken && d.taken.length) parts.push('sudah dipakai operator lain: ' + d.taken.join(', '));
+    if (d.on_site && d.on_site.length) parts.push('masih di profil situs: ' + d.on_site.join(', ') + ' — lepas dulu di situs PR.SOCIAL');
+    if (d.invalid && d.invalid.length) parts.push('tidak valid: ' + d.invalid.join(', '));
+    if (d.limit_reached && d.limit_reached.length) parts.push('limit akun tercapai: ' + d.limit_reached.join(', '));
+    out.textContent = 'Hasil: ' + parts.join(' · ') + '. Total aktif: ' + (d.total_active ?? '?') + '.';
+    if (d.added > 0) toast('Akun terhubung: ' + d.added, 'ok'); else toast('Tidak ada akun baru terhubung. Lihat hasil di atas.', '');
+    input.value = '';
+    await loadAccounts();
+  } catch (e) { out.textContent = 'Error: ' + e.message; toast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = 'Link akun'; }
+}
+
+async function unlinkAccount(platform, username) {
+  if (!confirm('Lepas akun ' + username + ' dari key ini?')) return;
+  try {
+    const d = await api('/accounts/unlink', { method: 'POST', body: JSON.stringify({ platform, usernames: [username] }) });
+    if (d.checking && d.checking.length) { toast('Akun sedang dicek, coba lagi beberapa menit.', ''); return; }
+    if (d.return_needed && d.return_needed.length) { toast('Akun sudah hilang. Kembalikan dulu di developer area (Dashboard → Return).', 'err'); return; }
+    toast('Terlepas: ' + (d.unlinked || 0), 'ok');
+    await loadAccounts();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// ---------- Orders ----------
+function addAssignment(order_id, url, account, serviceName, reward, mode) {
+  const deadline = Date.now() + 600 * 1000;
+  assignments = assignments.filter(a => !(a.order_id === order_id && a.account === account));
+  assignments.push({ order_id, url, account, serviceName, reward, deadline, mode });
+  renderAssignments();
+}
+
+function renderAssignments() {
+  const box = document.getElementById('assignBox');
+  saveAssignments();
+  if (!assignments.length) { box.innerHTML = '<div class="empty">Belum ada assignment.</div>'; return; }
+  box.innerHTML = '<table><thead><tr><th>Order</th><th>Layanan</th><th>Akun</th><th>Target</th><th>Sisa waktu</th><th>Reward</th><th></th></tr></thead><tbody>' +
+    assignments.map(a => {
+      const left = Math.max(0, Math.floor((a.deadline - Date.now()) / 1000));
+      return '<tr><td>#' + a.order_id + '</td><td>' + esc(a.serviceName || '') + '</td><td>@' + esc(a.account) + '</td>' +
+        '<td class="url"><a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:var(--blue)">' + esc(a.url) + '</a></td>' +
+        '<td><span class="timer' + (left < 60 ? ' low' : '') + '" data-deadline="' + a.deadline + '">' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '</span></td>' +
+        '<td>' + fmtUSD(a.reward) + '</td>' +
+        '<td><div class="row">' +
+          '<button class="btn green sm" type="button" data-confirm-order="' + a.order_id + '" data-confirm-account="' + esc(a.account) + '">Selesai ✓</button>' +
+          '<button class="btn gray sm" type="button" data-ignore-order="' + a.order_id + '" data-ignore-account="' + esc(a.account) + '">Lepas</button>' +
+        '</div></td></tr>';
+    }).join('') + '</tbody></table>';
+  box.querySelectorAll('[data-confirm-order]').forEach(b => b.addEventListener('click', () => confirmAssignment(+b.dataset.confirmOrder, b.dataset.confirmAccount)));
+  box.querySelectorAll('[data-ignore-order]').forEach(b => b.addEventListener('click', () => ignoreAssignment(+b.dataset.ignoreOrder, b.dataset.ignoreAccount)));
+}
+
+async function getOrderSingle() {
+  const serviceId = +document.getElementById('selService').value;
+  const account = document.getElementById('selAccount').value;
+  const service = services.find(s => s.service_id === serviceId);
+  if (!account) { toast('Pilih akun aktif dulu.', 'err'); return; }
+  const btn = document.getElementById('btnGetOrder'); btn.disabled = true;
+  try {
+    const d = await api('/getOrder?service_id=' + serviceId + '&account_identity=' + encodeURIComponent(account));
+    const r = d.response || {};
+    addAssignment(r.id, r.url, account, service ? service.name : '', r.reward, 'single');
+    toast('Order #' + r.id + ' diambil untuk @' + account + '. Kerjakan dalam 10 menit.', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
+async function getOrdersBatch() {
+  const serviceId = +document.getElementById('selService').value;
+  const service = services.find(s => s.service_id === serviceId);
+  const btn = document.getElementById('btnGetOrders'); btn.disabled = true;
+  try {
+    const d = await api('/getOrders', { method: 'POST', body: JSON.stringify({ service_id: serviceId, count: 50 }) });
+    const orders = d.orders || [];
+    if (!orders.length) { toast('Tidak ada order batch untuk akun bebas saat ini.', ''); return; }
+    for (const o of orders) addAssignment(o.order_id, o.url, o.account, service ? service.name : d.action || '', o.reward, 'batch');
+    toast('Batch: ' + (d.issued || orders.length) + ' order diambil.', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
+function removeAssignment(a) {
+  assignments = assignments.filter(x => x !== a);
+  renderAssignments();
+}
+
+// ---------- Mode otomatis ----------
+// Dashboard bekerja semi-otomatis: ambil order -> tampilkan target -> tunggu
+// pengguna mengerjakan di Instagram -> pengguna klik "Sudah saya kerjakan" ->
+// dashboard lapor (/check single, /report batch) -> tunggu jeda layanan ->
+// ambil order berikut. Tidak ada like/follow otomatis dan tidak ada klik
+// Selesai otomatis: aksi di Instagram tetap dikerjakan manusia.
+let autoOn = false;
+let autoBusy = false;
+let autoTimer = null;
+let autoCurrent = null; // assignment yang sedang menunggu dikerjakan pengguna
+let autoServiceId = 0; // layanan yang dipakai mode otomatis aktif ini
+let autoCooldownUntil = 0; // timestamp absolut cooldown server berakhir
+let autoStats = { taken: 0, reported: 0, skipped: 0 };
+let autoLogLines = [];
+
+// Notifikasi browser + suara untuk mode otomatis. Browser hanya boleh
+// meminta izin notifikasi dari klik pengguna, jadi izin diminta saat
+// tombol Mulai otomatis diklik. Suara dibuat lokal dengan Web Audio,
+// tanpa file bunyi. Notifikasi hanya dikirim bila izin = granted.
+let autoAudioCtx = null;
+let autoNotifyOrderId = null; // order yang sudah diberi notifikasi, agar tidak dobel
+
+function autoNotifyEnabled() {
+  const box = document.getElementById('autoNotify');
+  return !box || box.checked;
+}
+
+function autoNotifyStatusText() {
+  const el = document.getElementById('autoNotifyStatus');
+  if (!el) return;
+  if (!autoNotifyEnabled()) { el.textContent = 'Notifikasi dimatikan. Centang kotak di atas untuk menyalakan lagi.'; return; }
+  if (!('Notification' in window)) { el.textContent = 'Browser ini tidak mendukung notifikasi. Suara saja yang akan berbunyi.'; return; }
+  if (Notification.permission === 'granted') el.textContent = 'Notifikasi browser: aktif. Suara juga akan berbunyi bila browser mengizinkan.';
+  else if (Notification.permission === 'denied') el.textContent = 'Izin notifikasi browser ditolak. Suara tetap berbunyi; notifikasi hanya muncul di dalam halaman.';
+  else el.textContent = 'Izin notifikasi belum diberikan. Klik Mulai otomatis, lalu izinkan notifikasi di browser.';
+}
+
+function autoBeep(freq, at, dur) {
+  const t = (autoAudioCtx && autoAudioCtx.currentTime) || 0;
+  const osc = autoAudioCtx.createOscillator();
+  const gain = autoAudioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, t + at);
+  gain.gain.exponentialRampToValueAtTime(0.12, t + at + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + at + dur);
+  osc.connect(gain).connect(autoAudioCtx.destination);
+  osc.start(t + at);
+  osc.stop(t + at + dur + 0.05);
+}
+
+function autoPlaySound(kind) {
+  if (!autoNotifyEnabled()) return;
+  try {
+    if (!autoAudioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      autoAudioCtx = new AC();
+    }
+    if (autoAudioCtx.state === 'suspended') autoAudioCtx.resume();
+    if (kind === 'order') { autoBeep(880, 0, 0.18); autoBeep(1174, 0.22, 0.22); }
+    else if (kind === 'cooldown') { autoBeep(659, 0, 0.16); autoBeep(880, 0.2, 0.2); }
+  } catch (e) {}
+}
+
+function autoBrowserNotify(title, body) {
+  if (!autoNotifyEnabled()) return;
+  if (!('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    const n = new Notification(title, { body, tag: title });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch (e) {}
+}
+
+function autoAlertOrder(a) {
+  if (!a || !autoNotifyEnabled() || autoNotifyOrderId === a.order_id) return;
+  autoNotifyOrderId = a.order_id;
+  autoPlaySound('order');
+  autoBrowserNotify('Order baru menunggu dikerjakan', 'Order #' + a.order_id + ' untuk @' + a.account + '. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+}
+
+function autoAlertCooldownDone() {
+  if (!autoNotifyEnabled()) return;
+  autoNotifyOrderId = null;
+  autoPlaySound('cooldown');
+  autoBrowserNotify('Cooldown selesai', 'Cooldown selesai. Mode otomatis mengambil order lagi.');
+}
+
+function autoAskNotifyPermission() {
+  if (!autoNotifyEnabled()) { autoNotifyStatusText(); return; }
+  try {
+    if (!autoAudioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) autoAudioCtx = new AC();
+    }
+    if (autoAudioCtx && autoAudioCtx.state === 'suspended') autoAudioCtx.resume();
+  } catch (e) {}
+  if ('Notification' in window && Notification.permission === 'default') {
+    try { Notification.requestPermission().then(autoNotifyStatusText).catch(autoNotifyStatusText); } catch (e) {}
+  }
+  autoNotifyStatusText();
+}
+
+function autoLog(msg) {
+  const box = document.getElementById('autoLog');
+  const t = new Date().toLocaleTimeString('id-ID', { hour12: false });
+  autoLogLines.unshift('[' + t + '] ' + msg);
+  if (autoLogLines.length > 8) autoLogLines.length = 8;
+  box.textContent = autoLogLines.join('\n');
+}
+
+function autoStatus(text) {
+  document.getElementById('autoState').textContent = text;
+}
+
+function autoButtons() {
+  document.getElementById('btnAutoStart').disabled = autoOn;
+  document.getElementById('btnAutoStop').disabled = !autoOn;
+  document.getElementById('btnAutoDone').disabled = !(autoOn && autoCurrent);
+  document.getElementById('btnGetOrder').disabled = autoOn;
+  document.getElementById('btnGetOrders').disabled = autoOn;
+  saveAutoState();
+}
+
+function autoStop(reason) {
+  autoOn = false;
+  autoCurrent = null;
+  autoServiceId = 0;
+  autoCooldownUntil = 0;
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  autoStatus('Mati');
+  autoButtons();
+  clearAutoState();
+  if (reason) autoLog(reason);
+}
+
+function autoSchedule(ms, fn) {
+  if (autoTimer) clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => { if (autoOn) fn(); }, ms);
+}
+
+function autoSetCooldown(ms, message) {
+  autoCooldownUntil = Date.now() + ms;
+  autoStatus('Cooldown ' + autoWaitText(ms) + '…');
+  if (message) autoLog(message);
+  saveAutoState();
+}
+
+function autoDelay(service) {
+  return Math.max(15, (service && service.delay) || 15) * 1000;
+}
+
+function autoRetryWait(e, service) {
+  const cooldown = e && (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused');
+  const fromServer = cooldown && e.retry_after > 0 ? e.retry_after * 1000 : 0;
+  return Math.max(autoDelay(service), fromServer, 15000);
+}
+
+function autoWaitText(ms) {
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return sec + ' detik';
+  const min = Math.floor(sec / 60), rest = sec % 60;
+  return rest ? min + ' menit ' + rest + ' detik' : min + ' menit';
+}
+
+async function autoTakeNext() {
+  if (!autoOn || autoBusy) return;
+  autoBusy = true;
+  autoButtons();
+  const serviceId = +document.getElementById('selService').value;
+  const account = document.getElementById('selAccount').value;
+  const service = services.find(s => s.service_id === serviceId);
+  if (!account) { autoBusy = false; autoStop('Tidak ada akun aktif terpilih. Mode otomatis berhenti.'); return; }
+  if (assignments.some(a => a.account === account)) {
+    autoBusy = false;
+    autoLog('@' + account + ' masih punya assignment aktif. Menunggu assignment itu selesai dikerjakan atau kedaluwarsa.');
+    autoButtons();
+    autoSchedule(30000, autoTakeNext);
+    return;
+  }
+  const cooldownLeft = autoCooldownUntil - Date.now();
+  if (cooldownLeft > 0) {
+    autoBusy = false;
+    autoLog('Masih cooldown. Sisa tunggu ' + autoWaitText(cooldownLeft) + ' sebelum coba ambil order lagi.');
+    autoSchedule(cooldownLeft, autoTakeNext);
+    return;
+  }
+  if (autoCooldownUntil) {
+    autoCooldownUntil = 0;
+    autoStatus('Mengambil order…');
+    autoLog('Cooldown selesai. Mode otomatis ambil order lagi sekarang.');
+    autoAlertCooldownDone();
+  }
+  autoCooldownUntil = 0;
+  autoStatus('Mengambil order…');
+  try {
+    const d = await api('/getOrder?service_id=' + serviceId + '&account_identity=' + encodeURIComponent(account));
+    const r = d.response || {};
+    addAssignment(r.id, r.url, account, service ? service.name : '', r.reward, 'single');
+    autoCurrent = assignments.find(x => x.order_id === r.id && x.account === account) || null;
+    autoStats.taken++;
+    autoCooldownUntil = 0;
+    autoStatus('Menunggu kamu kerjakan');
+    autoLog('Order #' + r.id + ' untuk @' + account + ' diambil. Target: ' + r.url + ' — kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+    toast('Otomatis: order #' + r.id + ' untuk @' + account + '. Kerjakan di Instagram.', 'ok');
+    autoAlertOrder(autoCurrent);
+  } catch (e) {
+    autoStats.skipped++;
+    const cooldown = e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused';
+    const waitMs = autoRetryWait(e, service);
+    if (cooldown) autoSetCooldown(waitMs, 'Ambil order gagal (' + e.message + '). Menunggu ' + autoWaitText(waitMs) + ' (retry_after server) sebelum coba lagi.');
+    else autoLog('Ambil order gagal (' + e.message + '). Coba lagi setelah jeda layanan.');
+    autoSchedule(waitMs, autoTakeNext);
+  } finally {
+    autoBusy = false;
+    autoButtons();
+  }
+}
+
+async function autoReportCurrent() {
+  const a = autoCurrent;
+  if (!a || !autoOn || autoBusy) return;
+  autoBusy = true;
+  autoCurrent = null;
+  autoButtons();
+  autoStatus('Melaporkan…');
+  let ok = false;
+  try {
+    if (a.mode === 'batch') {
+      ok = await settleViaReport(a);
+    } else {
+      try {
+        const d = await api('/check?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
+        recordEarning(a.account, d.status === 'on_check' ? a.reward : (d.reward != null ? d.reward : a.reward), a.order_id);
+        removeAssignment(a);
+        await loadAccounts();
+        if (d.status === 'on_check') watchConfirm(a.account);
+        ok = true;
+      } catch (e) {
+        if (e.code === 'order_not_taken') ok = await settleViaReport(a);
+        else { toast(e.message, 'err'); ok = false; }
+      }
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+    ok = false;
+  }
+  autoBusy = false;
+  if (ok) {
+    autoStats.reported++;
+    autoLog('Order #' + a.order_id + ' dilaporkan ke server.');
+    const serviceId = +document.getElementById('selService').value;
+    const service = services.find(s => s.service_id === serviceId);
+    const waitMs = autoDelay(service);
+    autoStatus('Menunggu jeda ' + autoWaitText(waitMs) + '…');
+    autoLog('Menunggu jeda ' + autoWaitText(waitMs) + ' sebelum order berikut.');
+    autoSchedule(waitMs, autoTakeNext);
+  } else {
+    autoLog('Laporan order #' + a.order_id + ' tidak diterima server. Mode otomatis berhenti; cek assignment di tabel lalu coba lagi manual.');
+    autoStop('Berhenti karena laporan ditolak server.');
+  }
+  autoButtons();
+}
+
+function autoStart() {
+  if (autoOn) return;
+  const account = document.getElementById('selAccount').value;
+  if (!account) { toast('Pilih akun aktif dulu.', 'err'); return; }
+  if (!document.getElementById('selService').value) { toast('Pilih layanan dulu.', 'err'); return; }
+  autoAskNotifyPermission();
+  autoOn = true;
+  autoServiceId = +document.getElementById('selService').value;
+  autoStats = { taken: 0, reported: 0, skipped: 0 };
+  autoStatus('Siap');
+  autoLog('Mode otomatis dimulai untuk @' + account + '. Saya ambil order sekarang.');
+  autoButtons();
+  autoTakeNext();
+}
+
+function autoResume() {
+  const saved = loadAutoState();
+  if (!saved) return false;
+  autoOn = true;
+  autoServiceId = saved.serviceId || 0;
+  autoStats = saved.stats || { taken: 0, reported: 0, skipped: 0 };
+  autoLogLines = Array.isArray(saved.log) ? saved.log : [];
+  autoCooldownUntil = saved.cooldownUntil > Date.now() ? saved.cooldownUntil : 0;
+  const now = Date.now();
+  if (saved.current) {
+    const current = assignments.find(a => a.order_id === saved.current.order_id && a.account === saved.current.account);
+    if (!current) { clearAutoState(); return false; }
+    autoCurrent = current;
+    autoStatus('Menunggu kamu kerjakan');
+    autoButtons();
+    autoLog('Mode otomatis dipulihkan. Order #' + current.order_id + ' untuk @' + current.account + ' masih menunggu dikerjakan. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+    autoAlertOrder(current);
+    return true;
+  }
+  if (autoCooldownUntil > now) {
+    const remainMs = autoCooldownUntil - now;
+    const remainText = autoWaitText(remainMs);
+    autoStatus('Cooldown ' + remainText + '…');
+    autoButtons();
+    autoLog('Mode otomatis dipulihkan saat cooldown. Sisa tunggu ' + remainText + ' (retry_after server) sebelum coba ambil order lagi.');
+    autoSchedule(remainMs, autoTakeNext);
+    return true;
+  }
+  autoCooldownUntil = 0;
+  autoButtons();
+  autoLog('Cooldown selesai saat halaman dimuat ulang. Mode otomatis ambil order lagi sekarang.');
+  autoAlertCooldownDone();
+  autoSchedule(1000, autoTakeNext);
+  return true;
+}
+
+// ---------- Akhir mode otomatis ----------
+
+// Setelah like/follow dilaporkan (on_check), server memeriksa aksi-nya beberapa
+// menit kemudian. Polling /accounts berkala sampai status konfirmasi akun
+// mencapai keadaan akhir (confirmed/failed), tanpa reload halaman.
+let confirmPollTimer = null;
+let confirmPollAccount = null;
+
+function watchConfirm(username) {
+  stopConfirmWatch();
+  confirmPollAccount = username;
+  let attempts = 0;
+  const tick = async () => {
+    attempts++;
+    await loadAccounts();
+    const acc = accounts.find(a => a.username === username);
+    const state = acc && acc.confirm ? acc.confirm.state : null;
+    if (state === 'confirmed') {
+      stopConfirmWatch();
+      toast('Akun @' + username + ' terkonfirmasi. Reward sudah masuk saldo.', 'ok');
+    } else if (state === 'failed') {
+      stopConfirmWatch();
+      toast('Like @' + username + ' tidak terlihat sistem. Akun belum terkonfirmasi; ambil order like baru untuk mencoba lagi.', 'err');
+    } else if (attempts >= 20) {
+      stopConfirmWatch();
+      toast('Pemeriksaan @' + username + ' belum selesai setelah ±10 menit. Klik Muat ulang daftar akun untuk status terbaru.', '');
+    }
+  };
+  confirmPollTimer = setInterval(tick, 30000);
+  setTimeout(tick, 15000);
+  toast('Memantau status konfirmasi @' + username + '… daftar akun akan terbarui otomatis.', '');
+}
+
+function stopConfirmWatch() {
+  if (confirmPollTimer) { clearInterval(confirmPollTimer); confirmPollTimer = null; }
+  confirmPollAccount = null;
+}
+
+async function settleViaReport(a) {
+  const d = await api('/report', { method: 'POST', body: JSON.stringify({ reports: [{ order_id: a.order_id, account: a.account }] }) });
+      const r = (d.results || [])[0] || {};
+    if (r.ok) {
+      recordEarning(a.account, r.status === 'on_check' ? a.reward : (r.reward != null ? r.reward : a.reward), a.order_id);
+      removeAssignment(a);
+      await loadAccounts();
+      if (r.status === 'on_check') {
+        toast('Dilaporkan (on_check). Like/follow Instagram dibayar setelah sistem melihat aksi-nya; akun juga terkonfirmasi jika ini like pertama.', 'ok');
+        watchConfirm(a.account);
+      } else {
+        toast('Selesai lewat /report. Reward ' + fmtUSD(r.reward) + ' masuk saldo.', 'ok');
+      }
+      return true;
+    }
+  // Jangan hapus assignment: user masih bisa coba lagi atau melepasnya.
+  toast('Laporan ditolak: ' + (r.error || 'tidak diketahui') + '. Assignment tetap ada di daftar; coba lagi atau klik Lepas.', 'err');
+  return false;
+}
+
+async function confirmAssignment(orderId, account) {
+  const a = assignments.find(x => x.order_id === orderId && x.account === account);
+  if (!a) { toast('Assignment tidak ditemukan di daftar.', 'err'); return; }
+  // Order batch wajib lewat /report; /check hanya untuk flow single.
+  if (a.mode === 'batch') {
+    try { await settleViaReport(a); } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  try {
+    const d = await api('/check?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
+    recordEarning(a.account, d.status === 'on_check' ? a.reward : (d.reward != null ? d.reward : a.reward), a.order_id);
+    removeAssignment(a);
+    await loadAccounts();
+    if (d.status === 'on_check') { toast('Dilaporkan (on_check). Like/follow Instagram dibayar setelah sistem melihat aksi-nya; akun juga terkonfirmasi jika ini like pertama.', 'ok'); watchConfirm(a.account); }
+    else toast('Selesai. Reward ' + fmtUSD(d.reward) + ' masuk saldo.', 'ok');
+  } catch (e) {
+    if (e.code === 'order_not_taken') {
+      // Bisa jadi assignment batch atau sudah kedaluwarsa. Coba /report sekali;
+      // assignment hanya dihapus bila laporan diterima server.
+      try { await settleViaReport(a); } catch (e2) { toast(e2.message, 'err'); }
+      return;
+    }
+    toast(e.message, 'err');
+  }
+}
+
+async function ignoreAssignment(orderId, account) {
+  const a = assignments.find(x => x.order_id === orderId && x.account === account);
+  if (!a) return;
+  try {
+    await api('/ignore?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
+    removeAssignment(a);
+    toast('Assignment dilepas. Order tidak ditawarkan ke akun ini ~24 jam.', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// ---------- Website Traffic ----------
+let trafficTaken = [];
+
+async function loadTrafficServices() {
+  const box = document.getElementById('trafficServicesBox');
+  try {
+    const d = await api('/traffic/services');
+    const list = d.services || [];
+    if (!list.length) { box.innerHTML = '<div class="empty">Tidak ada layanan traffic.</div>'; return; }
+    box.innerHTML = '<div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Nama</th><th>Negara</th><th>Detik di halaman</th><th>Rate / 1000</th><th>Order terbuka</th><th>Kunjungan terbuka</th><th></th></tr></thead><tbody>' +
+      list.map(s => '<tr><td>' + s.service_id + '</td><td>' + esc(s.name) + '</td><td>' + esc((s.countries && s.countries.length) ? s.countries.join(', ') : 'Semua') + '</td><td>' + (s.seconds || '–') + '</td><td>$' + Number(s.rate_per_1000 || 0).toFixed(4) + '</td><td>' + (s.open_orders || 0) + '</td><td>' + (s.visits_open || 0) + '</td><td><button class="btn gray sm" type="button" data-tpick="' + s.service_id + '">Pilih</button></td></tr>').join('') +
+      '</tbody></table></div>';
+    box.querySelectorAll('[data-tpick]').forEach(b => b.addEventListener('click', () => {
+      document.getElementById('trafficServiceIds').value = b.dataset.tpick;
+      loadTrafficOrders();
+    }));
+  } catch (e) {
+    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+
+function showTrafficAlert() {
+  const a = document.getElementById('trafficAlert');
+  a.classList.remove('hidden');
+  a.textContent = 'Traffic belum aktif untuk key ini (platform_not_allowed: hanya instagram). Minta tim PR.SOCIAL aktifkan traffic untuk key Anda via Support. UI di bawah tetap bisa dipakai setelah diaktifkan.';
+}
+
+async function loadTrafficOrders() {
+  const box = document.getElementById('trafficOrdersBox');
+  const ids = document.getElementById('trafficServiceIds').value.trim();
+  try {
+    const q = ids ? '?service_ids=' + encodeURIComponent(ids) + '&limit=100' : '?limit=100';
+    const d = await api('/traffic/orders' + q);
+    const list = d.orders || [];
+    if (!list.length) { box.innerHTML = '<div class="empty">Tidak ada order terbuka.</div>'; return; }
+    box.innerHTML = '<table><thead><tr><th>Order</th><th>Service</th><th>URL</th><th>Kunjungan</th><th></th></tr></thead><tbody>' +
+      list.map(o => '<tr><td>#' + o.order_id + '</td><td>' + o.service_id + '</td><td class="url"><a href="' + esc(o.url) + '" target="_blank" rel="noopener" style="color:var(--blue)">' + esc(o.url) + '</a></td><td>' + o.quantity + '</td><td><button class="btn green sm" type="button" data-ttake="' + o.order_id + '">Take</button></td></tr>').join('') +
+      '</tbody></table>';
+    box.querySelectorAll('[data-ttake]').forEach(b => b.addEventListener('click', () => takeTrafficOrder(+b.dataset.ttake)));
+  } catch (e) {
+    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+
+async function takeTrafficOrder(orderId) {
+  try {
+    const d = await api('/traffic/take', { method: 'POST', body: JSON.stringify({ order_ids: [orderId] }) });
+    const r = (d.results || [])[0] || {};
+    if (r.ok) { toast('Order #' + orderId + ' diambil. Kerjakan sebelum 24 jam tanpa laporan.', 'ok'); await loadTrafficTaken(); await loadTrafficOrders(); }
+    else toast('Take gagal: ' + (r.error || 'tidak diketahui'), 'err');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function loadTrafficTaken() {
+  const box = document.getElementById('trafficTakenBox');
+  try {
+    const d = await api('/traffic/taken');
+    trafficTaken = d.orders || [];
+    if (!trafficTaken.length) { box.innerHTML = '<div class="empty">Belum ada order yang diambil.</div>'; return; }
+    box.innerHTML = '<table><thead><tr><th>Order</th><th>Service</th><th>URL</th><th>Kunjungan</th><th>Delivered</th><th>Status</th><th>Lapor delivered</th><th></th></tr></thead><tbody>' +
+      trafficTaken.map((o, i) =>
+        '<tr><td>#' + o.order_id + '</td><td>' + (o.service_id || '–') + '</td><td class="url">' + esc(o.url || '') + '</td><td>' + (o.quantity || '–') + '</td><td>' + (o.delivered || 0) + '</td><td>' + esc(o.status || '–') + '</td>' +
+        '<td><div class="row"><input type="number" min="0" placeholder="kunjungan" id="tdel-' + i + '" style="width:130px"><button class="btn blue sm" type="button" data-treport="' + i + '">Lapor</button><button class="btn green sm" type="button" data-tdone="' + i + '">Selesai</button></div></td>' +
+        '<td><button class="btn gray sm" type="button" data-trelease="' + i + '">Release</button></td></tr>'
+      ).join('') + '</tbody></table>';
+    box.querySelectorAll('[data-treport]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.treport, false)));
+    box.querySelectorAll('[data-tdone]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.tdone, true)));
+    box.querySelectorAll('[data-trelease]').forEach(b => b.addEventListener('click', () => releaseTraffic(+b.dataset.trelease)));
+  } catch (e) {
+    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+  }
+}
+
+async function reportTraffic(i, done) {
+  const o = trafficTaken[i];
+  if (!o) return;
+  const input = document.getElementById('tdel-' + i);
+  const delivered = input ? +input.value : NaN;
+  if (!delivered || delivered < 0) { toast('Isi jumlah delivered dulu.', 'err'); return; }
+  const body = { reports: [{ order_id: o.order_id, delivered }] };
+  if (done) body.reports[0].done = true;
+  try {
+    const d = await api('/traffic/report', { method: 'POST', body: JSON.stringify(body) });
+    const r = (d.results || [])[0] || {};
+    if (r.ok) toast('Delivered ' + delivered + ' dilaporkan. Dibayar: ' + fmtUSD(r.earned || 0) + ' (' + (r.paid_visits || 0) + ' kunjungan).', 'ok');
+    else toast('Report gagal: ' + (r.error || 'tidak diketahui'), 'err');
+    await loadTrafficTaken();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function releaseTraffic(i) {
+  const o = trafficTaken[i];
+  if (!o) return;
+  if (!confirm('Release order #' + o.order_id + '? Order kembali ke daftar; yang sudah dilaporkan tetap dibayar.')) return;
+  try {
+    await api('/traffic/release', { method: 'POST', body: JSON.stringify({ order_ids: [o.order_id] }) });
+    toast('Order #' + o.order_id + ' dilepas.', 'ok');
+    await loadTrafficTaken(); await loadTrafficOrders();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function loadTrafficAll() { loadTrafficServices(); loadTrafficTaken(); }
+
+// countdown tick: hitung ulang dari deadline absolut, jadi tidak meleset walau tab tidak fokus.
+setInterval(() => {
+  const now = Date.now();
+  const before = assignments.length;
+  assignments = assignments.filter(a => a.deadline >= now);
+  if (autoCurrent && !assignments.includes(autoCurrent)) {
+    autoCurrent = null;
+    autoButtons();
+    if (autoOn) { autoLog('Order otomatis kedaluwarsa sebelum dikerjakan. Ambil order baru.'); autoSchedule(1000, autoTakeNext); }
+  }
+  if (assignments.length !== before) { renderAssignments(); return; }
+  document.querySelectorAll('[data-deadline]').forEach(el => {
+    const left = Math.max(0, Math.floor((+el.dataset.deadline - now) / 1000));
+    el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    if (left < 60) el.classList.add('low');
+  });
+}, 1000);
+
+// ---------- Init ----------
+document.getElementById('btnLink').addEventListener('click', linkAccounts);
+document.getElementById('btnGetOrder').addEventListener('click', getOrderSingle);
+document.getElementById('btnAutoStart').addEventListener('click', autoStart);
+document.getElementById('btnAutoStop').addEventListener('click', () => autoStop('Mode otomatis dihentikan oleh pengguna.'));
+document.getElementById('btnAutoDone').addEventListener('click', autoReportCurrent);
+document.getElementById('btnGetOrders').addEventListener('click', getOrdersBatch);
+document.getElementById('btnRefreshServices').addEventListener('click', loadServices);
+document.getElementById('btnRefreshTraffic').addEventListener('click', loadTrafficAll);
+document.getElementById('btnTrafficOrders').addEventListener('click', loadTrafficOrders);
+document.getElementById('btnRefreshAccounts').addEventListener('click', loadAccounts);
+document.getElementById('autoNotify').addEventListener('change', autoNotifyStatusText);
+document.getElementById('btnClearEarnings').addEventListener('click', () => {
+  if (!confirm('Hapus catatan penghasilan lokal ini? Saldo resmi di PR.SOCIAL tidak ikut terhapus.')) return;
+  earnings = [];
+  saveEarnings();
+  renderEarnings();
+  toast('Catatan penghasilan lokal dihapus.', 'ok');
+});
+document.getElementById('newUsernames').addEventListener('keydown', e => { if (e.key === 'Enter') linkAccounts(); });
+
+loadAssignments(); renderAssignments();
+loadEarnings(); renderEarnings();
+autoNotifyStatusText();
+if (assignments.length) toast(assignments.length + ' assignment dipulihkan dari sesi sebelumnya.', '');
+loadHealth(); loadTrafficAll();
+Promise.allSettled([loadServices(), loadAccounts()]).then(() => {
+  const saved = loadAutoState();
+  if (!saved) return;
+  const selAccount = document.getElementById('selAccount');
+  const selService = document.getElementById('selService');
+  if (saved.account && [...selAccount.options].some(o => o.value === saved.account)) selAccount.value = saved.account;
+  if (saved.serviceId && [...selService.options].some(o => +o.value === saved.serviceId)) selService.value = String(saved.serviceId);
+  const resumed = autoResume();
+  if (resumed && autoCurrent) toast('Mode otomatis dipulihkan. Kerjakan order #' + autoCurrent.order_id + ' di Instagram, lalu klik Sudah saya kerjakan.', 'ok');
+  else if (resumed) toast('Mode otomatis dipulihkan. Lihat log untuk sisa tunggu cooldown.', '');
+});
+setInterval(loadHealth, 30000);
+</script>
+</body>
+</html>
