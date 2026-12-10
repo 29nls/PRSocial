@@ -5,75 +5,140 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PR.SOCIAL Dashboard</title>
 <style>
-  :root{--bg:#0f1115;--panel:#171b22;--panel2:#1d232e;--border:#2a3140;--text:#e8ecf3;--muted:#8b95a7;--accent:#ea580c;--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--yellow:#eab308;--radius:12px}
+  :root{--bg:#f4f2ee;--panel:#ffffff;--panel2:#ffffff;--border:#e3e3e3;--text:#191919;--muted:#595959;--accent:#0a66c2;--accent-dark:#004182;--blue:#0a66c2;--green:#057642;--red:#b42318;--yellow:#7a4d00;--radius:8px;--shadow:0 0 0 1px rgba(0,0,0,.08),0 4px 4px rgba(0,0,0,.03)}
   *{margin:0;padding:0;box-sizing:border-box}
-  body{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55}
-  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
-  header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
-  .logo{font-size:24px;font-weight:800}.logo span{color:var(--accent)}
-  .logo small{font-size:12px;color:var(--muted);font-weight:400;display:block}
-  .health{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
-  .dot{width:9px;height:9px;border-radius:50%;background:var(--yellow)}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ubuntu,Oxygen,Cantarell,'Fira Sans','Droid Sans','Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.45}
+  a,button,label[for],summary,select,input[type="checkbox"],input[type="radio"]{cursor:pointer}
+  button:disabled,input:disabled,select:disabled{cursor:not-allowed}
+  a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #topLoader{position:fixed;top:0;left:0;height:3px;width:70%;background:var(--accent);z-index:100;opacity:1;animation:loadfill 1.4s ease forwards}
+  #topLoader.done{width:100%!important;opacity:0;transition:width .2s ease,opacity .35s ease}
+  @keyframes loadfill{from{width:8%}to{width:82%}}
+  .topbar{position:sticky;top:0;z-index:60;background:#fff;border-bottom:1px solid rgba(0,0,0,.08)}
+  .topbar-in{max-width:1128px;margin:0 auto;padding:0 16px;min-height:52px;display:flex;align-items:center;gap:14px}
+  .brand{display:flex;align-items:center;gap:8px;text-decoration:none;color:var(--text);min-height:44px;margin-right:auto}
+  .brand-mark{width:34px;height:34px;flex:0 0 34px;border-radius:3px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;line-height:1}
+  .logo{font-size:18px;font-weight:600;line-height:1.2;letter-spacing:-.2px;white-space:nowrap}
+  .topnav{display:flex;align-items:center;gap:2px}
+  .topnav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;font-size:13px;color:rgba(0,0,0,.75);text-decoration:none;border-radius:4px;white-space:nowrap}
+  .topnav a:hover{background:var(--bg);color:var(--accent)}
+  .health{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
+  .dot{width:9px;height:9px;border-radius:50%;background:#e7a610;flex:0 0 9px}
   .dot.ok{background:var(--green)}
   .dot.bad{background:var(--red)}
+  .wrap{max-width:1128px;margin:0 auto;padding:20px 16px 60px}
+  .page-head{margin:4px 0 18px}
+  .page-head h2{font-size:24px;line-height:28px;font-weight:600}
+  .page-head p{color:var(--muted);margin-top:2px}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-bottom:18px}
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:18px}
-  .card h2{font-size:15px;margin-bottom:10px}
+  .card{background:var(--panel);border:1px solid rgba(0,0,0,.08);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px 20px}
+  .card h2{font-size:16px;line-height:20px;font-weight:600;margin-bottom:12px}
   .card .muted{color:var(--muted);font-size:13px}
-  .stat{font-size:30px;font-weight:800;margin:4px 0}
-  label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  .stat{font-size:24px;line-height:28px;font-weight:600;margin:4px 0}
+  label{display:block;font-size:12px;line-height:15px;font-weight:600;color:rgba(0,0,0,.75);margin:10px 0 4px}
   label:has(input[type="checkbox"]){cursor:pointer}
-  select{cursor:pointer}
-  select:disabled{cursor:not-allowed}
-  input[type="checkbox"]{cursor:pointer}
-  input[type="checkbox"]:disabled{cursor:not-allowed}
-  input,select{width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:9px 11px;font-size:14px}
+  input,select{width:100%;min-height:44px;background:#fff;border:1px solid rgba(0,0,0,.55);border-radius:4px;color:var(--text);padding:8px 12px;font-size:14px;font-family:inherit}
+  input[type="checkbox"]{width:auto;min-height:0;accent-color:var(--accent)}
   input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
-  .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;gap:6px;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px}
-  .btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
-  .btn:hover{filter:brightness(1.1)}
-  .btn:disabled{opacity:.5;cursor:not-allowed}
-  .btn.gray{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
-  .btn.blue{background:var(--blue)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;gap:6px;background:var(--accent);color:#fff;border:none;border-radius:24px;padding:8px 20px;font-size:14px;font-weight:600;font-family:inherit;cursor:pointer;margin-top:12px;text-decoration:none}
+  .btn:hover{background:var(--accent-dark)}
+  .btn:disabled{opacity:.5;cursor:not-allowed;background:var(--accent)}
+  .btn.gray{background:#fff;color:rgba(0,0,0,.75);box-shadow:inset 0 0 0 1px rgba(0,0,0,.6)}
+  .btn.gray:hover{background:rgba(10,102,194,.08)}
+  .btn.gray:disabled{background:#fff}
+  .btn.blue{background:var(--accent)}
+  .btn.blue:hover{background:var(--accent-dark)}
   .btn.green{background:var(--green)}
-  .btn.sm{padding:6px 11px;font-size:13px;margin-top:0;min-height:44px}
+  .btn.green:hover{background:#015c33}
+  .btn.sm{padding:6px 14px;font-size:13px;margin-top:0;min-height:44px}
   table{width:100%;border-collapse:collapse;font-size:13.5px}
-  th{text-align:left;padding:8px 10px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border)}
-  td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{text-align:left;font-size:12px;line-height:15px;padding:8px 10px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border)}
+  td{padding:10px;border-bottom:1px solid #ececec;vertical-align:top}
   tr:last-child td{border-bottom:none}
-  .pill{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:20px}
-  .p-green{background:#14532d;color:#4ade80}
-  .p-yellow{background:#713f12;color:#facc15}
-  .p-red{background:#7f1d1d;color:#f87171}
-  .p-blue{background:#1e3a8a;color:#93c5fd}
-  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--border);padding:12px 20px;border-radius:10px;font-size:14px;max-width:90%;z-index:50;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+  tbody tr:hover{background:#f9fafb}
+  .pill{display:inline-block;font-size:12px;font-weight:600;line-height:18px;padding:2px 10px;border-radius:20px}
+  .p-green{background:#dff5e3;color:#057642}
+  .p-yellow{background:#fdf3d7;color:#7a4d00}
+  .p-red{background:#fde8e8;color:#b42318}
+  .p-blue{background:#e8f2fc;color:#0a66c2}
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#fff;border:1px solid rgba(0,0,0,.7);color:var(--text);padding:12px 20px;border-radius:8px;font-size:14px;max-width:90%;z-index:80;box-shadow:0 4px 12px rgba(0,0,0,.15)}
   .toast.hide{display:none}
   .toast.err{border-color:var(--red)}
   .toast.ok{border-color:var(--green)}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   .row .grow{flex:1}
   .hidden{display:none}
-  .empty{color:var(--muted);padding:16px;text-align:center}
+  .empty{color:var(--muted);padding:20px 16px;text-align:center;animation:emptyPulse 1.6s ease-in-out infinite}
+  @keyframes emptyPulse{0%,100%{opacity:1}50%{opacity:.55}}
   .url{word-break:break-all}
   .timer{font-weight:700}
   .timer.low{color:var(--red)}
-  .section{margin-top:18px}
+  .section{margin-top:18px;scroll-margin-top:72px}
+  #ageGate{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
+  #ageGate.hiddenGate{display:none}
+  .gate-card{background:#fff;border-radius:8px;max-width:440px;width:100%;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.3)}
+  .gate-visual{position:relative;height:110px;background:linear-gradient(120deg,#0a66c2,#378fe9)}
+  #gateCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .gate-mark{position:relative;z-index:1;height:100%;display:flex;align-items:center;justify-content:center;gap:10px;color:#fff;font-size:20px;font-weight:700}
+  .gate-mark .brand-mark{background:#fff;color:var(--accent)}
+  .gate-body{padding:24px;text-align:center}
+  .gate-body h2{font-size:24px;line-height:28px;font-weight:600;margin-bottom:8px}
+  .gate-body p{color:var(--muted)}
+  .gate-actions{display:flex;flex-direction:column;gap:10px;margin-top:18px}
+  .gate-actions .btn{width:100%;margin-top:0}
+  .gate-note{font-size:13px;margin-top:14px}
+  .gate-note a{color:var(--accent)}
+  @media (max-width:760px){
+    .topbar-in{flex-wrap:wrap;padding-top:4px;padding-bottom:4px}
+    .topnav{order:3;width:100%;overflow-x:auto;padding-bottom:2px}
+    .health{margin-left:auto}
+    .card{padding:14px 16px}
+    table{display:block;overflow-x:auto}
+    th,td{white-space:nowrap}
+    .url{white-space:normal}
+  }
+  @media (max-width:480px){
+    .logo{display:none}
+    .page-head h2{font-size:20px;line-height:24px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    #topLoader{display:none!important}
+    .empty{animation:none}
+    *,*::before,*::after{transition:none!important;animation-duration:.01ms!important;animation-iteration-count:1!important}
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-
-  <header>
-    <div>
-      <h1 class="logo">PR<span>.</span>SOCIAL <span style="font-size:13px;vertical-align:super">API</span></h1>
-      <small>Worker API dashboard: ambil order, kerjakan, dapat bayaran.</small>
-    </div>
+<div id="topLoader" aria-hidden="true"></div>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="#atas" aria-label="PR.SOCIAL, kembali ke atas">
+      <span class="brand-mark" aria-hidden="true">pr</span>
+      <h1 class="logo">PR.SOCIAL</h1>
+    </a>
+    <nav class="topnav" aria-label="Navigasi dashboard">
+      <a href="#atas">Beranda</a>
+      <a href="#layanan">Layanan</a>
+      <a href="#akun">Akun</a>
+      <a href="#order">Order</a>
+      <a href="#assignment">Assignment</a>
+      <a href="#penghasilan">Penghasilan</a>
+      <a href="#traffic">Traffic</a>
+    </nav>
     <div class="health"><span id="healthDot" class="dot"></span><span id="healthText">Memuat status…</span></div>
-  </header>
+  </div>
+</header>
+<div class="wrap" id="atas">
+  <div class="page-head">
+    <h2 id="pageTitle" tabindex="-1">Dashboard pekerja</h2>
+    <p>Worker API dashboard: ambil order, kerjakan, dapat bayaran.</p>
+  </div>
 
   <main>
   <!-- Ringkasan -->
-  <div class="grid">
+  <div class="grid" id="ringkasan">
     <div class="card">
       <h2>Akun terhubung</h2>
       <div class="stat" id="statAccounts">–</div>
@@ -92,7 +157,7 @@
   </div>
 
   <!-- Layanan -->
-  <section class="card section">
+  <section class="card section" id="layanan">
     <div class="row" style="justify-content:space-between">
       <h2>Layanan tersedia</h2>
       <button class="btn gray sm" id="btnRefreshServices" type="button">↻ Muat ulang</button>
@@ -101,7 +166,7 @@
   </section>
 
   <!-- Akun -->
-  <section class="card section">
+  <section class="card section" id="akun">
     <h2>Link akun baru</h2>
     <p class="muted">Username Instagram (tanpa @), atau URL profil. Akun harus sudah dilepas dari profil situs PR.SOCIAL.</p>
     <label for="newUsernames">Username (pisahkan dengan koma untuk banyak akun)</label>
@@ -112,7 +177,7 @@
     <div id="linkResult" class="muted" style="margin-top:10px"></div>
   </section>
 
-  <section class="card section">
+  <section class="card section" id="daftar-akun">
     <div class="row" style="justify-content:space-between">
       <h2>Daftar akun</h2>
       <button class="btn gray sm" id="btnRefreshAccounts" type="button">↻ Muat ulang</button>
@@ -121,7 +186,7 @@
   </section>
 
   <!-- Ambil order -->
-  <section class="card section">
+  <section class="card section" id="order">
     <h2>Ambil order</h2>
     <div class="row">
       <div class="grow">
@@ -154,7 +219,7 @@
         <button class="btn gray" id="btnAutoStop" type="button" disabled>Berhenti</button>
         <button class="btn" id="btnAutoDone" type="button" disabled>Sudah saya kerjakan</button>
       </div>
-      <div id="autoCountdownBox" style="display:none;margin-top:10px;border:1px solid #b58900;background:#2a2103;padding:10px 12px;border-radius:8px;font-size:14px">
+      <div id="autoCountdownBox" style="display:none;margin-top:10px;border:1px solid #b58900;background:#fdf3d7;padding:10px 12px;border-radius:8px;font-size:14px">
         <div id="autoCountdownText" style="font-weight:700">Lapor otomatis dalam 0:00</div>
         <p class="muted" style="margin-top:4px">Kerjakan order di Instagram sekarang. Bila belum selesai, klik Batalkan lapor. Dashboard tidak akan lapor sendiri setelah dibatalkan.</p>
         <button class="btn gray" id="btnAutoCancelReport" type="button">Batalkan lapor otomatis</button>
@@ -164,13 +229,13 @@
   </section>
 
   <!-- Assignment aktif -->
-  <section class="card section">
+  <section class="card section" id="assignment">
     <h2>Assignment aktif</h2>
     <div id="assignBox" class="empty">Belum ada assignment.</div>
   </section>
 
   <!-- Catatan penghasilan lokal -->
-  <section class="card section">
+  <section class="card section" id="penghasilan">
     <h2>Catatan penghasilan lokal (estimasi)</h2>
     <p class="muted">Catatan ini dibuat di browser ini dari laporan yang diterima server. <b>Ini bukan saldo resmi.</b> Saldo resmi hanya ada di akun PR.SOCIAL kamu. Untuk order yang masih <i>on_check</i>, angka memakai reward order saat diambil dan belum tentu dibayar bila pemeriksaan gagal.</p>
     <div class="row" style="margin-top:10px">
@@ -183,13 +248,13 @@
   </section>
 
   <!-- Website Traffic -->
-  <section class="card section">
+  <section class="card section" id="traffic">
     <div class="row" style="justify-content:space-between">
       <h2>Website Traffic</h2>
       <button class="btn gray sm" id="btnRefreshTraffic" type="button">↻ Muat ulang semua</button>
     </div>
     <p class="muted">Traffic diambil utuh per order: ambil order → take → kirim kunjungan → report → selesai (done) atau release untuk kembalikan ke daftar.</p>
-    <div id="trafficAlert" class="hidden" style="margin-top:10px;border:1px solid var(--yellow);background:#2a2103;padding:10px 12px;border-radius:8px;font-size:13.5px"></div>
+    <div id="trafficAlert" class="hidden" style="margin-top:10px;border:1px solid var(--yellow);background:#fdf3d7;padding:10px 12px;border-radius:8px;font-size:13.5px"></div>
     <div id="trafficReadyHint" class="muted" style="margin-top:8px;display:none">Traffic sudah aktif di key ini. Bila daftar masih kosong, klik Muat ulang semua. Tidak ada order terbuka bukan berarti rusak.</div>
 
     <h3 style="font-size:14px;margin:16px 0 8px">Layanan traffic</h3>
@@ -210,7 +275,103 @@
   </main>
 </div>
 
+<div id="ageGate" role="dialog" aria-modal="true" aria-labelledby="ageTitle">
+  <div class="gate-card">
+    <div class="gate-visual">
+      <canvas id="gateCanvas" width="440" height="110" aria-hidden="true"></canvas>
+      <div class="gate-mark"><span class="brand-mark" aria-hidden="true">pr</span><span>PR.SOCIAL</span></div>
+    </div>
+    <div class="gate-body">
+      <h2 id="ageTitle">Konfirmasi usia</h2>
+      <p>Dashboard PR.SOCIAL hanya untuk pengguna berusia 18 tahun atau lebih.</p>
+      <div class="gate-actions">
+        <button class="btn" id="ageYes" type="button">Saya sudah 18 tahun, lanjutkan</button>
+        <button class="btn gray" id="ageNo" type="button">Saya belum 18 tahun</button>
+      </div>
+      <p class="gate-note" id="ageMsg" role="status">Konfirmasi ini disimpan di browser ini dan hanya ditanyakan sekali. <a href="https://pr.social">Kembali ke pr.social</a></p>
+    </div>
+  </div>
+</div>
+<noscript><style>#ageGate{display:none}</style></noscript>
 <div id="toast" class="toast hide"></div>
+<script>
+(function () {
+  var loader = document.getElementById('topLoader');
+  function finishLoader() {
+    if (!loader || loader.classList.contains('done')) return;
+    loader.classList.add('done');
+    setTimeout(function () { loader.style.display = 'none'; }, 400);
+  }
+  if (document.readyState === 'complete') finishLoader();
+  else window.addEventListener('load', finishLoader);
+  setTimeout(finishLoader, 2500);
+
+  var gate = document.getElementById('ageGate');
+  var KEY = 'prsocial.ageConfirmed';
+  var confirmed = false;
+  try { confirmed = !!localStorage.getItem(KEY); } catch (e) {}
+  if (confirmed) {
+    gate.classList.add('hiddenGate');
+  } else {
+    document.getElementById('ageYes').addEventListener('click', function () {
+      try { localStorage.setItem(KEY, new Date().toISOString()); } catch (e) {}
+      gate.classList.add('hiddenGate');
+      var t = document.getElementById('pageTitle');
+      if (t) t.focus();
+    });
+    document.getElementById('ageNo').addEventListener('click', function () {
+      document.getElementById('ageMsg').textContent = 'Anda harus berusia 18 tahun atau lebih untuk memakai dashboard ini. Kembali lagi bila sudah cukup umur.';
+    });
+    var first = document.getElementById('ageYes');
+    if (first) first.focus();
+  }
+
+  var canvas = document.getElementById('gateCanvas');
+  if (canvas && !confirmed) {
+    try {
+      var gl = canvas.getContext('webgl', { antialias: false, alpha: false });
+      if (gl) {
+        var vsrc = 'attribute vec2 p;varying vec2 vUv;void main(){vUv=p*0.5+0.5;gl_Position=vec4(p,0.0,1.0);}';
+        var fsrc = 'precision mediump float;varying vec2 vUv;uniform float uTime;void main(){float w=sin(vUv.x*6.0+uTime*0.5+sin(vUv.y*4.0+uTime*0.3)*1.5)*0.5+0.5;vec3 deep=vec3(0.039,0.4,0.761);vec3 light=vec3(0.216,0.561,0.914);gl_FragColor=vec4(mix(deep,light,w*0.35+vUv.y*0.3),1.0);}';
+        function shader(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+        var prog = gl.createProgram();
+        gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
+        gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fsrc));
+        gl.linkProgram(prog); gl.useProgram(prog);
+        var buf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+        var loc = gl.getAttribLocation(prog, 'p');
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+        var uTime = gl.getUniformLocation(prog, 'uTime');
+        function size() {
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          var w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+          var h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
+        }
+        var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        function draw(t) {
+          size();
+          gl.uniform1f(uTime, reduced ? 0 : t * 0.001);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+        if (reduced) { draw(0); }
+        else {
+          var raf = 0;
+          var tick = function (t) {
+            if (gate.classList.contains('hiddenGate')) return;
+            if (!document.hidden) draw(t);
+            raf = requestAnimationFrame(tick);
+          };
+          raf = requestAnimationFrame(tick);
+        }
+      }
+    } catch (e) { canvas.style.display = 'none'; }
+  }
+})();
+</script>
 
 <script>
 // API key tidak ada di browser. Server proxy (server.ts) yang menambahkan token.
