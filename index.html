@@ -22,15 +22,21 @@
   .card .muted{color:var(--muted);font-size:13px}
   .stat{font-size:30px;font-weight:800;margin:4px 0}
   label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  label:has(input[type="checkbox"]){cursor:pointer}
+  select{cursor:pointer}
+  select:disabled{cursor:not-allowed}
+  input[type="checkbox"]{cursor:pointer}
+  input[type="checkbox"]:disabled{cursor:not-allowed}
   input,select{width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:9px 11px;font-size:14px}
-  input:focus,select:focus{outline:none;border-color:var(--accent)}
-  .btn{display:inline-flex;align-items:center;gap:6px;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px}
+  input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;gap:6px;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer;margin-top:12px}
+  .btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
   .btn:hover{filter:brightness(1.1)}
   .btn:disabled{opacity:.5;cursor:not-allowed}
   .btn.gray{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
   .btn.blue{background:var(--blue)}
   .btn.green{background:var(--green)}
-  .btn.sm{padding:6px 11px;font-size:13px;margin-top:0}
+  .btn.sm{padding:6px 11px;font-size:13px;margin-top:0;min-height:44px}
   table{width:100%;border-collapse:collapse;font-size:13.5px}
   th{text-align:left;padding:8px 10px;color:var(--muted);font-weight:600;border-bottom:1px solid var(--border)}
   td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
@@ -59,12 +65,13 @@
 
   <header>
     <div>
-      <div class="logo">PR<span>.</span>SOCIAL <span style="font-size:13px;vertical-align:super">API</span></div>
-      <small>Worker API dashboard — ambil order, kerjakan, dapat bayaran.</small>
+      <h1 class="logo">PR<span>.</span>SOCIAL <span style="font-size:13px;vertical-align:super">API</span></h1>
+      <small>Worker API dashboard: ambil order, kerjakan, dapat bayaran.</small>
     </div>
     <div class="health"><span id="healthDot" class="dot"></span><span id="healthText">Memuat status…</span></div>
   </header>
 
+  <main>
   <!-- Ringkasan -->
   <div class="grid">
     <div class="card">
@@ -136,13 +143,21 @@
         <h3 style="margin:0;font-size:15px">Mode otomatis</h3>
         <span id="autoState" class="muted">Mati</span>
       </div>
-      <p class="muted">Dashboard ambil order untuk akun terpilih, tampilkan target-nya, dan tunggu kamu klik <b>Sudah saya kerjakan</b>. Lalu dashboard lapor sendiri dan ambil order berikut setelah jeda layanan selesai. Dashboard tidak like/follow sendiri dan tidak klik Selesai sendiri.</p>
+      <p class="muted">Dashboard ambil order untuk akun terpilih dan tampilkan target-nya. Mode biasa: tunggu kamu klik <b>Sudah saya kerjakan</b>, lalu dashboard lapor dan ambil order berikut. Mode penuh otomatis: dashboard lapor sendiri setelah hitung mundur selesai, tanpa klik. Dashboard tetap tidak like/follow sendiri, tidak buka Instagram, dan tidak klik Selesai di situs PR.SOCIAL. Aksi di Instagram tetap Anda kerjakan.</p>
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-top:8px"><input type="checkbox" id="autoNotify" checked style="width:auto"> Notifikasi browser + suara saat order menunggu dan cooldown selesai</label>
       <div id="autoNotifyStatus" class="muted" style="margin-top:4px"></div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-top:8px"><input type="checkbox" id="autoFull" style="width:auto"> Mode penuh otomatis: lapor sendiri setelah tunggu, tanpa klik Sudah saya kerjakan</label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);margin-top:4px">Tunggu sebelum lapor otomatis (detik, 15–600) <input type="number" id="autoFullWait" value="90" min="15" max="600" step="5" style="width:90px;margin:0"></label>
+      <p class="muted" style="margin-top:4px">Mode penuh cocok bila Anda kerjakan order di Instagram lalu tidak mau pindah ke dashboard untuk klik. Beri waktu cukup untuk membuka Instagram, kerjakan aksi, dan kembali. Order berlaku 600 detik. Biarkan tab dashboard tetap terbuka.</p>
       <div class="row">
         <button class="btn green" id="btnAutoStart" type="button">Mulai otomatis</button>
         <button class="btn gray" id="btnAutoStop" type="button" disabled>Berhenti</button>
         <button class="btn" id="btnAutoDone" type="button" disabled>Sudah saya kerjakan</button>
+      </div>
+      <div id="autoCountdownBox" style="display:none;margin-top:10px;border:1px solid #b58900;background:#2a2103;padding:10px 12px;border-radius:8px;font-size:14px">
+        <div id="autoCountdownText" style="font-weight:700">Lapor otomatis dalam 0:00</div>
+        <p class="muted" style="margin-top:4px">Kerjakan order di Instagram sekarang. Bila belum selesai, klik Batalkan lapor. Dashboard tidak akan lapor sendiri setelah dibatalkan.</p>
+        <button class="btn gray" id="btnAutoCancelReport" type="button">Batalkan lapor otomatis</button>
       </div>
       <div id="autoLog" class="muted" style="margin-top:8px;white-space:pre-line">Belum ada aktivitas otomatis.</div>
     </div>
@@ -175,6 +190,7 @@
     </div>
     <p class="muted">Traffic diambil utuh per order: ambil order → take → kirim kunjungan → report → selesai (done) atau release untuk kembalikan ke daftar.</p>
     <div id="trafficAlert" class="hidden" style="margin-top:10px;border:1px solid var(--yellow);background:#2a2103;padding:10px 12px;border-radius:8px;font-size:13.5px"></div>
+    <div id="trafficReadyHint" class="muted" style="margin-top:8px;display:none">Traffic sudah aktif di key ini. Bila daftar masih kosong, klik Muat ulang semua. Tidak ada order terbuka bukan berarti rusak.</div>
 
     <h3 style="font-size:14px;margin:16px 0 8px">Layanan traffic</h3>
     <div id="trafficServicesBox" class="empty">Memuat…</div>
@@ -191,6 +207,7 @@
     <div id="trafficTakenBox" class="empty">Memuat…</div>
   </section>
 
+  </main>
 </div>
 
 <div id="toast" class="toast hide"></div>
@@ -284,6 +301,10 @@ function saveAutoState() {
       stats: autoStats,
       log: autoLogLines,
       cooldownUntil: autoCooldownUntil || 0,
+      full: !!autoFull,
+      fullWaitSec: autoFullWaitSec || 90,
+      reportAt: autoReportAt || 0,
+      reportCancelled: !!autoReportCancelled,
     };
     localStorage.setItem(AUTO_KEY, JSON.stringify(state));
   } catch (e) {}
@@ -334,8 +355,10 @@ function errText(d) {
     order_not_taken: 'Assignment sudah kedaluwarsa atau sudah dilaporkan.',
     account_limit: 'Akun sudah mencapai pace. Tunggu ' + (d.retry_after || '?') + ' detik.',
     account_paused: 'Akun sedang istirahat. Tunggu ' + (d.retry_after || '?') + ' detik.',
-    platform_not_allowed: 'Fitur traffic belum diaktifkan untuk key ini. Minta tim PR.SOCIAL aktifkan traffic (Support).',
-    traffic_not_on_key: 'Fitur traffic belum aktif di key ini.',
+    platform_not_allowed: 'Key ini hanya dibuka untuk instagram. Traffic belum diaktifkan untuk key ini (platform_not_allowed). Lihat kotak kuning di bagian Website Traffic.',
+    traffic_not_on_key: 'Key ini belum diaktifkan untuk traffic (traffic_not_on_key). Minta aktivasi traffic di Support. Lihat kotak kuning di bagian Website Traffic.',
+    order_not_taken: 'Order ini tidak sedang Anda pegang (sudah dilepas, kedaluwarsa, atau selesai). Muat ulang order yang diambil.',
+    busy: 'Server sibuk. Tunggu sebentar lalu coba lapor lagi dengan angka yang sama.',
     order_closed: 'Order sudah ditutup/dibatalkan. Berhenti mengerjakan; yang sudah dilaporkan tetap dibayar.',
     order_taken: 'Order sudah diambil key lain.',
     order_not_found: 'Order tidak ditemukan.',
@@ -377,7 +400,7 @@ async function loadServices() {
       '</tbody></table>';
 
     const sel = document.getElementById('selService');
-    sel.innerHTML = services.map(s => '<option value="' + s.service_id + '">' + esc(s.name) + ' — ' + fmtUSD(s.reward) + ' (' + (s.available || 0) + ' terbuka)</option>').join('');
+    sel.innerHTML = services.map(s => '<option value="' + s.service_id + '">' + esc(s.name) + ', ' + fmtUSD(s.reward) + ' (' + (s.available || 0) + ' terbuka)</option>').join('');
   } catch (e) { box.innerHTML = '<div class="empty">Gagal memuat layanan: ' + esc(e.message) + '</div>'; }
 }
 
@@ -409,7 +432,7 @@ async function loadAccounts() {
     const actives = accounts.filter(a => a.status === 'active');
     sel.innerHTML = actives.length
       ? actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + ' (' + esc(a.platform) + ')</option>').join('')
-      : '<option value="">— tidak ada akun aktif —</option>';
+      : '<option value="">(tidak ada akun aktif)</option>';
     if (prev && actives.some(a => a.username === prev)) sel.value = prev;
   } catch (e) { box.innerHTML = '<div class="empty">Gagal memuat akun: ' + esc(e.message) + '</div>'; }
 }
@@ -426,7 +449,7 @@ async function linkAccounts() {
     const parts = ['ditambah: ' + (d.added || 0)];
     if (d.reactivated) parts.push('tersambung lagi: ' + d.reactivated);
     if (d.taken && d.taken.length) parts.push('sudah dipakai operator lain: ' + d.taken.join(', '));
-    if (d.on_site && d.on_site.length) parts.push('masih di profil situs: ' + d.on_site.join(', ') + ' — lepas dulu di situs PR.SOCIAL');
+    if (d.on_site && d.on_site.length) parts.push('masih di profil situs: ' + d.on_site.join(', ') + '. Lepas dulu di situs PR.SOCIAL');
     if (d.invalid && d.invalid.length) parts.push('tidak valid: ' + d.invalid.join(', '));
     if (d.limit_reached && d.limit_reached.length) parts.push('limit akun tercapai: ' + d.limit_reached.join(', '));
     out.textContent = 'Hasil: ' + parts.join(' · ') + '. Total aktif: ' + (d.total_active ?? '?') + '.';
@@ -524,6 +547,74 @@ let autoServiceId = 0; // layanan yang dipakai mode otomatis aktif ini
 let autoCooldownUntil = 0; // timestamp absolut cooldown server berakhir
 let autoStats = { taken: 0, reported: 0, skipped: 0 };
 let autoLogLines = [];
+let autoFull = false; // mode penuh: lapor sendiri setelah hitung mundur, tanpa klik
+let autoFullWaitSec = 90; // detik tunggu sebelum lapor otomatis (15-600)
+let autoReportAt = 0; // timestamp absolut waktu lapor otomatis; dipakai saat resume
+let autoReportCancelled = false; // true bila pengguna membatalkan lapor otomatis untuk order ini
+
+function autoFullEnabled() {
+  const box = document.getElementById('autoFull');
+  return !!(box && box.checked);
+}
+
+function autoReadFullSettings() {
+  autoFull = autoFullEnabled();
+  const inp = document.getElementById('autoFullWait');
+  let s = inp ? parseInt(inp.value, 10) : 90;
+  if (!isFinite(s) || s < 15) s = 15;
+  if (s > 600) s = 600;
+  autoFullWaitSec = s;
+  if (inp) inp.value = s;
+}
+
+function autoScheduleReport(waitMs) {
+  autoReportAt = Date.now() + Math.max(1000, waitMs);
+  autoReportCancelled = false;
+  autoLog('Mode penuh: dashboard akan lapor sendiri dalam ' + autoWaitText(waitMs) + ' (pukul ' + new Date(autoReportAt).toLocaleTimeString('id-ID', { hour12: false }) + ') bila tidak ada klik Sudah saya kerjakan lebih dulu. Kerjakan di Instagram sekarang.');
+  autoStatus('Menunggu kamu kerjakan. Lapor otomatis dalam ' + autoWaitText(waitMs) + '…');
+  autoSchedule(Math.max(1000, waitMs), () => autoReportCurrent('auto'));
+  autoButtons();
+  autoCountdownTick();
+}
+
+function autoClockText(ms) {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+
+// Hitung mundur lapor otomatis: selalu dihitung dari autoReportAt absolut,
+// jadi tetap benar walau tab tidak fokus. Kotak tampil hanya saat mode penuh
+// punya order aktif, autoReportAt terpasang, dan laporan belum berjalan.
+function autoCountdownTick() {
+  const box = document.getElementById('autoCountdownBox');
+  const text = document.getElementById('autoCountdownText');
+  if (!box || !text) return;
+  const show = !!(autoOn && autoFull && autoCurrent && autoReportAt > 0 && !autoBusy);
+  box.style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const left = autoReportAt - Date.now();
+  if (left > 0) {
+    text.textContent = 'Lapor otomatis dalam ' + autoClockText(left) + ': order #' + autoCurrent.order_id + ' untuk @' + autoCurrent.account + '. Kerjakan di Instagram sekarang, atau batalkan.';
+  } else {
+    text.textContent = 'Waktu habis. Dashboard melaporkan order #' + autoCurrent.order_id + ' sekarang…';
+  }
+}
+
+function autoCancelReport() {
+  if (!autoOn || !autoCurrent) return;
+  if (autoBusy) { autoLog('Laporan untuk order #' + autoCurrent.order_id + ' sudah berjalan, tidak bisa dibatalkan.'); return; }
+  if (!autoFull || !autoReportAt) return;
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  const id = autoCurrent.order_id;
+  autoReportAt = 0;
+  autoReportCancelled = true;
+  autoStatus('Menunggu kamu kerjakan. Lapor otomatis dibatalkan');
+  autoLog('Lapor otomatis untuk order #' + id + ' DIBATALKAN. Dashboard tidak akan lapor sendiri untuk order ini. Kerjakan di Instagram, lalu klik Sudah saya kerjakan, klik Lepas di tabel assignment, atau klik Berhenti.');
+  toast('Lapor otomatis dibatalkan untuk order #' + id + '. Dashboard tidak akan lapor sendiri.', 'ok');
+  autoButtons();
+}
+
+const AUTO_ACCOUNT_BLOCKED = ['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'];
 
 // Notifikasi browser + suara untuk mode otomatis. Browser hanya boleh
 // meminta izin notifikasi dari klik pengguna, jadi izin diminta saat
@@ -589,7 +680,7 @@ function autoAlertOrder(a) {
   if (!a || !autoNotifyEnabled() || autoNotifyOrderId === a.order_id) return;
   autoNotifyOrderId = a.order_id;
   autoPlaySound('order');
-  autoBrowserNotify('Order baru menunggu dikerjakan', 'Order #' + a.order_id + ' untuk @' + a.account + '. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+  autoBrowserNotify('Order baru menunggu dikerjakan', 'Order #' + a.order_id + ' untuk @' + a.account + (autoFull ? '. Kerjakan di Instagram. Dashboard akan lapor sendiri setelah hitung mundur.' : '. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.'));
 }
 
 function autoAlertCooldownDone() {
@@ -632,7 +723,14 @@ function autoButtons() {
   document.getElementById('btnAutoDone').disabled = !(autoOn && autoCurrent);
   document.getElementById('btnGetOrder').disabled = autoOn;
   document.getElementById('btnGetOrders').disabled = autoOn;
+  const fullBox = document.getElementById('autoFull');
+  if (fullBox) fullBox.disabled = autoOn;
+  const fullWait = document.getElementById('autoFullWait');
+  if (fullWait) fullWait.disabled = autoOn;
+  const cancelBtn = document.getElementById('btnAutoCancelReport');
+  if (cancelBtn) cancelBtn.disabled = !(autoOn && autoFull && autoCurrent && autoReportAt > 0 && !autoBusy);
   saveAutoState();
+  autoCountdownTick();
 }
 
 function autoStop(reason) {
@@ -640,6 +738,9 @@ function autoStop(reason) {
   autoCurrent = null;
   autoServiceId = 0;
   autoCooldownUntil = 0;
+  autoReportAt = 0;
+  autoReportCancelled = false;
+  autoFull = false;
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   autoStatus('Mati');
   autoButtons();
@@ -714,11 +815,18 @@ async function autoTakeNext() {
     autoStats.taken++;
     autoCooldownUntil = 0;
     autoStatus('Menunggu kamu kerjakan');
-    autoLog('Order #' + r.id + ' untuk @' + account + ' diambil. Target: ' + r.url + ' — kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+    autoLog('Order #' + r.id + ' untuk @' + account + ' diambil. Target: ' + r.url + '. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
     toast('Otomatis: order #' + r.id + ' untuk @' + account + '. Kerjakan di Instagram.', 'ok');
     autoAlertOrder(autoCurrent);
+    if (autoFull && autoCurrent) autoScheduleReport(autoFullWaitSec * 1000);
   } catch (e) {
     autoStats.skipped++;
+    if (autoFull && AUTO_ACCOUNT_BLOCKED.includes(e.code)) {
+      autoLog('Pengaman mode PENUH: ambil order gagal. Akun diblokir server (' + e.message + '). Mode otomatis berhenti. Tugas yang belum dikerjakan tidak akan diambil atau dilaporkan lagi. Konfirmasi akun dulu, lalu mulai lagi.');
+      toast('Mode penuh berhenti: akun belum bisa ambil order. ' + e.message, 'err');
+      autoStop('Berhenti dari pengaman mode penuh: akun diblokir server saat ambil order.');
+      return;
+    }
     const cooldown = e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused';
     const waitMs = autoRetryWait(e, service);
     if (cooldown) autoSetCooldown(waitMs, 'Ambil order gagal (' + e.message + '). Menunggu ' + autoWaitText(waitMs) + ' (retry_after server) sebelum coba lagi.');
@@ -730,17 +838,29 @@ async function autoTakeNext() {
   }
 }
 
-async function autoReportCurrent() {
+async function autoReportCurrent(source) {
   const a = autoCurrent;
   if (!a || !autoOn || autoBusy) return;
+  const byTimer = source === 'auto';
+  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  // Pengaman mode penuh: timer hanya boleh lapor bila belum dibatalkan.
+  // Bila timer lama terlanjur jalan setelah batal, jangan panggil /check.
+  if (byTimer && autoReportCancelled) {
+    autoLog('Pengaman mode penuh: timer lapor order #' + a.order_id + ' diabaikan karena lapor otomatis sudah dibatalkan.');
+    return;
+  }
+  autoReportAt = 0;
   autoBusy = true;
   autoCurrent = null;
   autoButtons();
   autoStatus('Melaporkan…');
   let ok = false;
+  let failCode = null;
+  let failMsg = '';
   try {
     if (a.mode === 'batch') {
       ok = await settleViaReport(a);
+      if (!ok) { failCode = 'report_rejected'; failMsg = 'Server menolak laporan /report.'; }
     } else {
       try {
         const d = await api('/check?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
@@ -750,15 +870,20 @@ async function autoReportCurrent() {
         if (d.status === 'on_check') watchConfirm(a.account);
         ok = true;
       } catch (e) {
+        failCode = e.code || null;
+        failMsg = e.message || '';
         if (e.code === 'order_not_taken') ok = await settleViaReport(a);
         else { toast(e.message, 'err'); ok = false; }
       }
     }
   } catch (e) {
     toast(e.message, 'err');
+    failCode = e.code || failCode;
+    failMsg = e.message || failMsg;
     ok = false;
   }
   autoBusy = false;
+  autoReportCancelled = false;
   if (ok) {
     autoStats.reported++;
     autoLog('Order #' + a.order_id + ' dilaporkan ke server.');
@@ -768,6 +893,14 @@ async function autoReportCurrent() {
     autoStatus('Menunggu jeda ' + autoWaitText(waitMs) + '…');
     autoLog('Menunggu jeda ' + autoWaitText(waitMs) + ' sebelum order berikut.');
     autoSchedule(waitMs, autoTakeNext);
+  } else if (autoFull && byTimer) {
+    // Pengaman mode penuh: lapor otomatis yang gagal WAJIB berhenti total.
+    // Assignment tetap di tabel; tugas yang belum dikerjakan tidak dilaporkan ulang.
+    autoLog('Pengaman mode penuh: lapor otomatis order #' + a.order_id + ' GAGAL (' + (failMsg || (failCode || 'error')) + '). Mode otomatis BERHENTI. Assignment tetap di tabel. Kerjakan di Instagram lalu laporkan manual, atau lepaskan. Mode penuh tidak akan lanjut ambil order.');
+    autoStop('Berhenti dari pengaman mode penuh: laporan otomatis gagal' + (failCode ? ' (' + failCode + ')' : '') + '.');
+  } else if (autoFull && failCode && AUTO_ACCOUNT_BLOCKED.includes(failCode)) {
+    autoLog('Pengaman mode penuh: laporan order #' + a.order_id + ' ditolak karena akun diblokir server (' + (failMsg || failCode) + '). Mode otomatis BERHENTI.');
+    autoStop('Berhenti dari pengaman mode penuh: akun diblokir server saat lapor.');
   } else {
     autoLog('Laporan order #' + a.order_id + ' tidak diterima server. Mode otomatis berhenti; cek assignment di tabel lalu coba lagi manual.');
     autoStop('Berhenti karena laporan ditolak server.');
@@ -781,11 +914,12 @@ function autoStart() {
   if (!account) { toast('Pilih akun aktif dulu.', 'err'); return; }
   if (!document.getElementById('selService').value) { toast('Pilih layanan dulu.', 'err'); return; }
   autoAskNotifyPermission();
+  autoReadFullSettings();
   autoOn = true;
   autoServiceId = +document.getElementById('selService').value;
   autoStats = { taken: 0, reported: 0, skipped: 0 };
   autoStatus('Siap');
-  autoLog('Mode otomatis dimulai untuk @' + account + '. Saya ambil order sekarang.');
+  autoLog('Mode otomatis dimulai untuk @' + account + (autoFull ? '. Mode PENUH: sesudah order diambil, dashboard lapor sendiri setelah ' + autoFullWaitSec + ' detik. Kerjakan tiap order di Instagram dalam waktu itu.' : '. Saya ambil order sekarang.'));
   autoButtons();
   autoTakeNext();
 }
@@ -798,6 +932,14 @@ function autoResume() {
   autoStats = saved.stats || { taken: 0, reported: 0, skipped: 0 };
   autoLogLines = Array.isArray(saved.log) ? saved.log : [];
   autoCooldownUntil = saved.cooldownUntil > Date.now() ? saved.cooldownUntil : 0;
+  autoFull = !!saved.full;
+  autoFullWaitSec = saved.fullWaitSec >= 15 && saved.fullWaitSec <= 600 ? saved.fullWaitSec : 90;
+  autoReportAt = saved.reportAt || 0;
+  autoReportCancelled = !!saved.reportCancelled;
+  const fullBox = document.getElementById('autoFull');
+  if (fullBox) fullBox.checked = autoFull;
+  const fullWait = document.getElementById('autoFullWait');
+  if (fullWait) fullWait.value = autoFullWaitSec;
   const now = Date.now();
   if (saved.current) {
     const current = assignments.find(a => a.order_id === saved.current.order_id && a.account === saved.current.account);
@@ -805,7 +947,28 @@ function autoResume() {
     autoCurrent = current;
     autoStatus('Menunggu kamu kerjakan');
     autoButtons();
-    autoLog('Mode otomatis dipulihkan. Order #' + current.order_id + ' untuk @' + current.account + ' masih menunggu dikerjakan. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+    if (autoFull && autoReportCancelled) {
+      autoReportAt = 0;
+      autoStatus('Menunggu kamu kerjakan. Lapor otomatis dibatalkan');
+      autoLog('Mode otomatis PENUH dipulihkan, tetapi lapor otomatis order #' + current.order_id + ' sudah dibatalkan sebelum reload. Dashboard TIDAK akan lapor sendiri. Kerjakan di Instagram, lalu klik Sudah saya kerjakan, atau lepaskan.');
+    } else if (autoFull) {
+      const leftMs = (autoReportAt || 0) - Date.now();
+      if (leftMs > 1000) {
+        autoLog('Mode otomatis PENUH dipulihkan. Order #' + current.order_id + ' untuk @' + current.account + ' masih menunggu. Kerjakan di Instagram. Dashboard lapor sendiri dalam ' + autoWaitText(leftMs) + '.');
+        autoStatus('Menunggu kamu kerjakan. Lapor otomatis dalam ' + autoWaitText(leftMs) + '…');
+        const deadlineMs = current.deadline ? current.deadline - Date.now() : 0;
+        const waitMs = deadlineMs > 0 ? Math.min(leftMs, deadlineMs) : leftMs;
+        autoSchedule(waitMs, () => autoReportCurrent('auto'));
+      } else if (leftMs > 0 || autoReportAt) {
+        autoLog('Mode PENUH dipulihkan dan waktu tunggu order #' + current.order_id + ' habis. Dashboard lapor sekarang. Pastikan aksi sudah Anda kerjakan di Instagram.');
+        autoSchedule(1000, () => autoReportCurrent('auto'));
+      } else {
+        autoLog('Mode PENUH dipulihkan tanpa sisa waktu lapor. Hitung mundur baru dimulai (' + autoFullWaitSec + ' detik). Kerjakan order #' + current.order_id + ' di Instagram sekarang.');
+        autoScheduleReport(autoFullWaitSec * 1000);
+      }
+    } else {
+      autoLog('Mode otomatis dipulihkan. Order #' + current.order_id + ' untuk @' + current.account + ' masih menunggu dikerjakan. Kerjakan di Instagram, lalu klik Sudah saya kerjakan.');
+    }
     autoAlertOrder(current);
     return true;
   }
@@ -927,6 +1090,7 @@ async function loadTrafficServices() {
   const box = document.getElementById('trafficServicesBox');
   try {
     const d = await api('/traffic/services');
+    if (trafficBlocked) hideTrafficAlert();
     const list = d.services || [];
     if (!list.length) { box.innerHTML = '<div class="empty">Tidak ada layanan traffic.</div>'; return; }
     box.innerHTML = '<div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Nama</th><th>Negara</th><th>Detik di halaman</th><th>Rate / 1000</th><th>Order terbuka</th><th>Kunjungan terbuka</th><th></th></tr></thead><tbody>' +
@@ -936,16 +1100,54 @@ async function loadTrafficServices() {
       document.getElementById('trafficServiceIds').value = b.dataset.tpick;
       loadTrafficOrders();
     }));
+    if (trafficBlocked) hideTrafficAlert();
   } catch (e) {
-    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    if (isTrafficBlocked(e)) showTrafficAlert(e);
     box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
   }
 }
 
-function showTrafficAlert() {
+let trafficBlocked = false; // true bila server menolak traffic untuk key ini
+
+function isTrafficBlocked(e) {
+  return e && (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key');
+}
+
+function showTrafficAlert(e) {
+  const code = e && e.code ? e.code : 'platform_not_allowed';
+  trafficBlocked = true;
   const a = document.getElementById('trafficAlert');
   a.classList.remove('hidden');
-  a.textContent = 'Traffic belum aktif untuk key ini (platform_not_allowed: hanya instagram). Minta tim PR.SOCIAL aktifkan traffic untuk key Anda via Support. UI di bawah tetap bisa dipakai setelah diaktifkan.';
+  a.textContent = 'Traffic belum aktif untuk key ini. Ini bukan bug dashboard. Server menjawab ' + code + ' dengan platforms ["instagram"], artinya key Anda hanya dibuka untuk Instagram sampai tim PR.SOCIAL mengubahnya. Kode dashboard sudah cocok dengan dokumen resmi (GET /traffic/services, GET /traffic/orders?service_ids=, POST /traffic/take, POST /traffic/report, GET /traffic/taken, POST /traffic/release). Langkah: buat tiket Support topic api_key, minta traffic diaktifkan untuk key Anda, dan sebut akun @hujansegerareda yang sudah terhubung. Jangan kirim API key lengkap ke Support. Setelah dijawab aktif, klik Muat ulang semua.';
+  const hint = document.getElementById('trafficReadyHint');
+  if (hint) hint.style.display = 'none';
+  applyTrafficBlockedState();
+}
+
+function hideTrafficAlert() {
+  trafficBlocked = false;
+  const a = document.getElementById('trafficAlert');
+  a.classList.add('hidden');
+  a.textContent = '';
+  const hint = document.getElementById('trafficReadyHint');
+  if (hint) hint.style.display = 'block';
+  applyTrafficBlockedState();
+}
+
+// Saat traffic terblokir di key, tombol ambil order dan input dinonaktifkan agar tidak terasa rusak.
+// Tombol Muat ulang semua SENGAJA tetap aktif: itu cara mengecek lagi setelah Support mengaktifkan traffic.
+// Tombol lain aktif lagi otomatis setelah satu panggilan traffic berhasil.
+function applyTrafficBlockedState() {
+  const on = !!trafficBlocked;
+  const refresh = document.getElementById('btnRefreshTraffic');
+  if (refresh) refresh.disabled = false;
+  const ids = ['btnTrafficOrders'];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = on;
+  }
+  const inp = document.getElementById('trafficServiceIds');
+  if (inp) inp.disabled = on;
 }
 
 async function loadTrafficOrders() {
@@ -954,6 +1156,7 @@ async function loadTrafficOrders() {
   try {
     const q = ids ? '?service_ids=' + encodeURIComponent(ids) + '&limit=100' : '?limit=100';
     const d = await api('/traffic/orders' + q);
+    if (trafficBlocked) hideTrafficAlert();
     const list = d.orders || [];
     if (!list.length) { box.innerHTML = '<div class="empty">Tidak ada order terbuka.</div>'; return; }
     box.innerHTML = '<table><thead><tr><th>Order</th><th>Service</th><th>URL</th><th>Kunjungan</th><th></th></tr></thead><tbody>' +
@@ -961,7 +1164,7 @@ async function loadTrafficOrders() {
       '</tbody></table>';
     box.querySelectorAll('[data-ttake]').forEach(b => b.addEventListener('click', () => takeTrafficOrder(+b.dataset.ttake)));
   } catch (e) {
-    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    if (isTrafficBlocked(e)) showTrafficAlert(e);
     box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
   }
 }
@@ -979,6 +1182,7 @@ async function loadTrafficTaken() {
   const box = document.getElementById('trafficTakenBox');
   try {
     const d = await api('/traffic/taken');
+    if (trafficBlocked) hideTrafficAlert();
     trafficTaken = d.orders || [];
     if (!trafficTaken.length) { box.innerHTML = '<div class="empty">Belum ada order yang diambil.</div>'; return; }
     box.innerHTML = '<table><thead><tr><th>Order</th><th>Service</th><th>URL</th><th>Kunjungan</th><th>Delivered</th><th>Status</th><th>Lapor delivered</th><th></th></tr></thead><tbody>' +
@@ -991,7 +1195,7 @@ async function loadTrafficTaken() {
     box.querySelectorAll('[data-tdone]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.tdone, true)));
     box.querySelectorAll('[data-trelease]').forEach(b => b.addEventListener('click', () => releaseTraffic(+b.dataset.trelease)));
   } catch (e) {
-    if (e.code === 'platform_not_allowed' || e.code === 'traffic_not_on_key') showTrafficAlert();
+    if (isTrafficBlocked(e)) showTrafficAlert(e);
     box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
   }
 }
@@ -1033,6 +1237,8 @@ setInterval(() => {
   assignments = assignments.filter(a => a.deadline >= now);
   if (autoCurrent && !assignments.includes(autoCurrent)) {
     autoCurrent = null;
+    autoReportAt = 0;
+    autoReportCancelled = false;
     autoButtons();
     if (autoOn) { autoLog('Order otomatis kedaluwarsa sebelum dikerjakan. Ambil order baru.'); autoSchedule(1000, autoTakeNext); }
   }
@@ -1042,6 +1248,7 @@ setInterval(() => {
     el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
     if (left < 60) el.classList.add('low');
   });
+  autoCountdownTick();
 }, 1000);
 
 // ---------- Init ----------
@@ -1049,7 +1256,8 @@ document.getElementById('btnLink').addEventListener('click', linkAccounts);
 document.getElementById('btnGetOrder').addEventListener('click', getOrderSingle);
 document.getElementById('btnAutoStart').addEventListener('click', autoStart);
 document.getElementById('btnAutoStop').addEventListener('click', () => autoStop('Mode otomatis dihentikan oleh pengguna.'));
-document.getElementById('btnAutoDone').addEventListener('click', autoReportCurrent);
+document.getElementById('btnAutoDone').addEventListener('click', () => autoReportCurrent('manual'));
+document.getElementById('btnAutoCancelReport').addEventListener('click', autoCancelReport);
 document.getElementById('btnGetOrders').addEventListener('click', getOrdersBatch);
 document.getElementById('btnRefreshServices').addEventListener('click', loadServices);
 document.getElementById('btnRefreshTraffic').addEventListener('click', loadTrafficAll);

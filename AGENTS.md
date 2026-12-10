@@ -1,0 +1,3 @@
+<!-- antislop:start -->
+For UI, web page, user-facing copy, or code-comment work, read `.agents/skills/antislop/SKILL.md` first, then the matching skill in `.agents/skills/` (antislop-ui, antislop-copywriting, antislop-human, antislop-layoutmobile, antislop-code, antislop-pixel). Saved mode: during (global preference in ~/.config/antislop/settings.json). Announce `antislop active: during (global preference).` once at the first such task. antislop is a filter, not a style guide: it removes generic AI slop in UI, copy, and comments. It prescribes no colors, fonts, or layouts, and never beautifies on its own. Direction comes from DESIGN.md when the owner provides one. Do not apply antislop to backend, data, infrastructure, or test-only work.
+<!-- antislop:end -->
