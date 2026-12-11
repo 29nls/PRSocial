@@ -180,5 +180,13 @@ Perilaku:
 - `empty` berarti server tidak punya order untuk akun itu saat ini, bukan error; jalankan `--watch` atau coba lagi nanti.
 - `PRSOCIAL_DELAY_MULT` (default 2) mengalikan jeda layanan antar-order; `PRSOCIAL_JITTER_MS` (default 8000) menambah jeda acak. Ini pacing sopan terhadap rate limit, bukan teknik menghindari deteksi.
 - `PRSOCIAL_HEADLESS=0` memaksa jendela browser terlihat saat run; default headless agar stabil di X11.
+- Runner membaca username Instagram yang login dan hanya mengerjakan order untuk akun itu. Order untuk akun lain dilepas dengan `/ignore`, karena aksi dari akun yang salah tidak dibayar.
+- Mode default `single` (`PRSOCIAL_MODE=batch` untuk batch). Dokumen PR.SOCIAL: `empty` pada `/getOrder` hanya mengunci akun itu, sedangkan `empty` pada `/getOrders` mengunci seluruh key.
+
+Catatan API PR.SOCIAL (diukur 2026-12-11):
+
+- `POST /accounts/add` dengan `country` **huruf besar** (`"ID"`, `"US"`) menjawab `server_error`. Huruf kecil (`"id"`) diterima. Ini bug validasi di server mereka.
+- `GET /accounts/confirm?post=1` menjawab `confirm_unavailable` saat tidak ada post konfirmasi tersedia.
+- `available` di `/services` adalah jumlah order terbuka global, bukan jumlah yang akan ditawarkan ke akun Anda. `empty` dengan `available > 0` normal: order bisa sudah pernah dikerjakan akun itu, sudah member, beda negara, atau di-ignore dalam 24 jam terakhir.
 
 Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`.
