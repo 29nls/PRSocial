@@ -155,10 +155,16 @@ Uji tanpa menyentuh Instagram dan tanpa mengambil order:
 npm run runner -- --dry-run
 ```
 
-Jalankan:
+Jalankan sekali (berhenti setelah tidak ada order):
 
 ```bash
 npm run runner
+```
+
+Jalankan terus-menerus, mencoba lagi tiap 90 detik sampai batas putaran:
+
+```bash
+npm run runner -- --watch
 ```
 
 Perilaku:
@@ -170,5 +176,7 @@ Perilaku:
 - Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
 - Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).
 - `--dry-run` hanya membaca layanan dan akun, tidak mengambil order.
+- `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20). Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
+- `empty` berarti server tidak punya order untuk akun itu saat ini, bukan error; jalankan `--watch` atau coba lagi nanti.
 
 Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`.

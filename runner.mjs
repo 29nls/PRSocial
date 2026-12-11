@@ -21,6 +21,8 @@ const PROFILE_DIR = process.env.PRSOCIAL_PROFILE || join(homedir(), '.prsocial-i
 const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
 const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
+const WATCH = process.argv.includes('--watch');
+const WATCH_CYCLES = Number(process.env.PRSOCIAL_WATCH_CYCLES || 20);
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -232,87 +234,111 @@ async function main() {
     let done = 0;
     let skipped = 0;
 
-    for (const service of services) {
-      if (done >= MAX_ORDERS) break;
-      log(`Layanan ${service.service_id} ${service.name} (aksi ${service.action}), reward $${service.reward}, jeda ${service.delay} dtk.`);
-
-      for (const account of accounts) {
+    async function runPass() {
+      for (const service of services) {
         if (done >= MAX_ORDERS) break;
-        if (account.confirm && account.confirm.state === 'none' && service.action !== 'like') {
-          log(`@${account.username} belum terkonfirmasi. Lewati follow; kerjakan like dulu.`);
-          continue;
-        }
+        log(`Layanan ${service.service_id} ${service.name} (aksi ${service.action}), reward $${service.reward}, jeda ${service.delay} dtk.`);
 
-        for (let n = 0; n < MAX_ORDERS && done < MAX_ORDERS; n++) {
-          let order;
-          try {
-            const res = await api(`/getOrder?service_id=${service.service_id}&account_identity=${encodeURIComponent(account.username)}`);
-            order = res.response || {};
-          } catch (e) {
-            log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
-            if (e.code === 'empty') break;
-            if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
-              log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
+        for (const account of accounts) {
+          if (done >= MAX_ORDERS) break;
+          if (account.confirm && account.confirm.state === 'none' && service.action !== 'like') {
+            log(`@${account.username} belum terkonfirmasi. Lewati follow; kerjakan like dulu.`);
+            continue;
+          }
+
+          for (let n = 0; n < MAX_ORDERS && done < MAX_ORDERS; n++) {
+            let order;
+            try {
+              const res = await api(`/getOrder?service_id=${service.service_id}&account_identity=${encodeURIComponent(account.username)}`);
+              order = res.response || {};
+            } catch (e) {
+              log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
+              if (e.code === 'empty') break;
+              if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
+                const waitMs = Math.min((e.retryAfter || 60) * 1000, 120000);
+                log(`Cooldown ${e.code} untuk @${account.username}: tunggu ${Math.round(waitMs / 1000)} dtk.`);
+                await sleep(waitMs);
+                break;
+              }
+              if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
+                log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
+                break;
+              }
+              await sleep((e.retryAfter || 30) * 1000);
+              continue;
+            }
+            if (!order.id || !order.url) {
+              log('Server tidak mengembalikan order yang valid. Berhenti.');
               break;
             }
-            await sleep((e.retryAfter || 30) * 1000);
-            continue;
-          }
-          if (!order.id || !order.url) {
-            log('Server tidak mengembalikan order yang valid. Berhenti.');
-            break;
-          }
 
-          const target = parseTarget(order.url);
-          if (!target) {
-            log(`Order #${order.id}: URL tidak dikenali (${order.url}). Lepas.`);
-            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
-            skipped++;
-            continue;
-          }
-          if (target.type === 'profile' && service.action !== 'follow') {
-            log(`Order #${order.id}: target profil tapi aksi ${service.action}. Lewati dan lepas.`);
-            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
-            skipped++;
-            continue;
-          }
-          if (target.type === 'post' && service.action !== 'like') {
-            log(`Order #${order.id}: target post tapi aksi ${service.action}. Lewati dan lepas.`);
-            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
-            skipped++;
-            continue;
-          }
-
-          log(`Order #${order.id} @${account.username}: ${service.action} ${target.type} ${target.target}.`);
-
-          const result = service.action === 'follow'
-            ? await doFollow(page, target.target)
-            : await doLike(page, target.target);
-
-          if (!result.ok) {
-            log(`Aksi gagal: ${result.note}. Order #${order.id} dilepas.`);
-            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
-            skipped++;
-            await sleep(15000);
-            continue;
-          }
-
-          await sleep(3000);
-          try {
-            await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
-            log(`Order #${order.id} dilaporkan (${result.note}).`);
-            done++;
-          } catch (e) {
-            log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang; cek dashboard.`);
-            if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e.code)) {
+            const target = parseTarget(order.url);
+            if (!target) {
+              log(`Order #${order.id}: URL tidak dikenali (${order.url}). Lepas.`);
+              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
               skipped++;
-            } else {
-              throw e;
+              continue;
             }
-          }
+            if (target.type === 'profile' && service.action !== 'follow') {
+              log(`Order #${order.id}: target profil tapi aksi ${service.action}. Lewati dan lepas.`);
+              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              skipped++;
+              continue;
+            }
+            if (target.type === 'post' && service.action !== 'like') {
+              log(`Order #${order.id}: target post tapi aksi ${service.action}. Lewati dan lepas.`);
+              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              skipped++;
+              continue;
+            }
 
-          await sleep((service.delay || 15) * 1000);
+            log(`Order #${order.id} @${account.username}: ${service.action} ${target.type} ${target.target}.`);
+
+            const result = service.action === 'follow'
+              ? await doFollow(page, target.target)
+              : await doLike(page, target.target);
+
+            if (!result.ok) {
+              log(`Aksi gagal: ${result.note}. Order #${order.id} dilepas.`);
+              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              skipped++;
+              await sleep(15000);
+              continue;
+            }
+
+            await sleep(3000);
+            try {
+              await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
+              log(`Order #${order.id} dilaporkan (${result.note}).`);
+              done++;
+            } catch (e) {
+              log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang; cek dashboard.`);
+              if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e.code)) {
+                skipped++;
+              } else {
+                throw e;
+              }
+            }
+
+            await sleep((service.delay || 15) * 1000);
+          }
         }
+      }
+    }
+
+    if (!WATCH) {
+      await runPass();
+    } else {
+      for (let cycle = 1; cycle <= WATCH_CYCLES; cycle++) {
+        const before = done;
+        await runPass();
+        if (done > before) {
+          log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
+        }
+        if (done >= MAX_ORDERS) break;
+        const waitMs = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
+        log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk lalu coba lagi (maks ${WATCH_CYCLES} putaran).`);
+        await sleep(waitMs);
       }
     }
 
