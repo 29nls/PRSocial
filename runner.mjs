@@ -470,6 +470,17 @@ async function main() {
               if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
                 // flood juga dipakai saat akun masih memegang assignment (TTL 600 dtk).
                 const waitMs = (e.retryAfter ? e.retryAfter * 1000 : backoffFor(slot)) + 5000;
+                // account_paused bisa berarti akun diistirahatkan server sampai sehari.
+                // Menunggu selama itu di dalam satu proses tidak berguna: berhenti dan beri tahu.
+                if (e.code === 'account_paused' && waitMs > 3600 * 1000) {
+                  const hours = (waitMs / 3600000).toFixed(1);
+                  throw new Error(
+                    `@${account.username} sedang diistirahatkan server (account_paused) sekitar ${hours} jam. ` +
+                    `Tidak ada order yang bisa dikerjakan sampai itu selesai. ` +
+                    `Lihat /accounts/limits untuk rest_until dan rest_reason. ` +
+                    `Kalau ada akun lain yang tidak di-rest, login Instagram dengan akun itu lalu jalankan runner lagi.`
+                  );
+                }
                 cooldownUntil.set(slot, Date.now() + waitMs);
                 log(`${e.code} untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff), jangan polling.`);
                 break;
