@@ -19,3 +19,27 @@ test('domain lain dan URL rusak ditolak', () => {
   assert.equal(parseTarget('bukan url'), null);
   assert.equal(parseTarget('https://www.instagram.com/'), null);
 });
+
+test('aksi harus cocok dengan tipe target', async () => {
+  const { actionFitsTarget } = await import('./runner.mjs');
+  assert.equal(actionFitsTarget('follow', { type: 'profile', target: 'x' }), null);
+  assert.equal(actionFitsTarget('like', { type: 'post', target: 'abc' }), null);
+  assert.match(actionFitsTarget('follow', { type: 'post', target: 'abc' }), /bukan profil/);
+  assert.match(actionFitsTarget('like', { type: 'profile', target: 'x' }), /bukan post/);
+  assert.match(actionFitsTarget('comment', { type: 'post', target: 'abc' }), /tidak didukung/);
+  assert.match(actionFitsTarget('follow', null), /tidak dikenali/);
+});
+
+test('hasil /report dibaca sesuai kontrak server', async () => {
+  const { readReportResult } = await import('./runner.mjs');
+  // Bentuk nyata saat diterima.
+  assert.deepEqual(readReportResult({ ok: true, settled: 1, results: [{ order_id: 1, account: 'a', ok: true, status: 'done' }] }),
+    { ok: true, status: 'done', error: null });
+  // Bentuk nyata saat ditolak: tanpa field ok.
+  assert.deepEqual(readReportResult({ ok: true, settled: 0, results: [{ order_id: 1, account: 'a', error: 'order_not_taken' }] }),
+    { ok: false, status: 'done', error: 'order_not_taken' });
+  // Respons kosong atau rusak tidak boleh dianggap sukses.
+  assert.equal(readReportResult({}).ok, false);
+  assert.equal(readReportResult(null).ok, false);
+  assert.equal(readReportResult({ results: [] }).ok, false);
+});

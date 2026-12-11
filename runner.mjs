@@ -85,6 +85,21 @@ function makeApi(apiCtx) {
   };
 }
 
+// Putuskan apakah aksi layanan cocok dengan target order. Dipakai runner dan test.
+export function actionFitsTarget(action, target) {
+  if (!target) return 'target tidak dikenali';
+  if (action === 'follow') return target.type === 'profile' ? null : 'layanan follow tapi target bukan profil';
+  if (action === 'like') return target.type === 'post' ? null : 'layanan like tapi target bukan post';
+  return `aksi tidak didukung: ${action}`;
+}
+
+// Baca hasil /report. Server membalas HTTP 200 dengan results[].ok hanya saat
+// diterima; saat gagal hanya ada results[].error. Dashboard memakai `if (r.ok)`.
+export function readReportResult(rep) {
+  const row = (rep && Array.isArray(rep.results) ? rep.results[0] : null) || {};
+  return { ok: !!row.ok, status: row.status || 'done', error: row.error || null };
+}
+
 // ---------- Aksi Instagram ----------
 
 // URL PR.SOCIAL menunjuk ke profil/post Instagram. Kembalikan {type, target}.
@@ -330,14 +345,9 @@ async function main() {
               skipped++;
               continue;
             }
-            if (target.type === 'profile' && service.action !== 'follow') {
-              log(`Order #${order.id}: target profil tapi aksi ${service.action}. Lewati dan lepas.`);
-              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
-              skipped++;
-              continue;
-            }
-            if (target.type === 'post' && service.action !== 'like') {
-              log(`Order #${order.id}: target post tapi aksi ${service.action}. Lewati dan lepas.`);
+            const mismatch = actionFitsTarget(service.action, target);
+            if (mismatch) {
+              log(`Order #${order.id}: ${mismatch} (${order.url}). Lewati dan lepas.`);
               await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
               skipped++;
               continue;
@@ -373,15 +383,41 @@ async function main() {
 
             await sleep(3000);
             try {
-              await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
-              log(`Order #${order.id} dilaporkan (${result.note}).`);
+              // /report membalas HTTP 200 walau ditolak: status ada di results[0].ok.
+              // Tanpa cek ini, order yang ditolak dihitung sukses dan hilang tanpa reward.
+              const rep = await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
+              const rep2 = readReportResult(rep);
+              if (!rep2.ok) {
+                throw new ApiError(rep2.error || 'report_rejected', `Laporan ditolak server: ${rep2.error || 'tidak diketahui'}`);
+              }
+              log(`Order #${order.id} dilaporkan (${result.note}), status server: ${rep2.status}.`);
               done++;
             } catch (e) {
-              log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang; cek dashboard.`);
+              log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang.`);
+              // Order yang sudah tidak berlaku: tidak ada gunanya retry.
               if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e.code)) {
                 skipped++;
               } else {
-                throw e;
+                // Transien (busy/flood/report_rejected/not_json): coba lapor lagi sebelum lanjut.
+                let reported = false;
+                for (let attempt = 1; attempt <= 3 && !reported; attempt++) {
+                  const backoff = Math.min(15000 * attempt, 45000);
+                  log(`Coba lapor ulang #${attempt}/3 untuk order #${order.id} dalam ${Math.round(backoff / 1000)} dtk.`);
+                  await sleep(backoff);
+                  try {
+                    const rep = await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
+                    const rep2 = readReportResult(rep);
+                    if (!rep2.ok) throw new ApiError(rep2.error || 'report_rejected', rep2.error || 'ditolak');
+                    log(`Order #${order.id} dilaporkan pada percobaan ulang #${attempt}.`);
+                    done++;
+                    reported = true;
+                  } catch (e2) {
+                    log(`Percobaan ulang #${attempt} gagal: ${e2.code || ''} ${e2.message}`);
+                  }
+                }
+                if (!reported) {
+                  log(`Order #${order.id} belum terlapor setelah 3 percobaan. Biarkan dipegang; cek dashboard.`);
+                }
               }
             }
 
