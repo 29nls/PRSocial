@@ -11,7 +11,7 @@
 // Butuh: playwright-core + Chromium Playwright di ~/.cache/ms-playwright.
 // Key dibaca dari .env (PRSOCIAL_API_KEY), tidak pernah dicetak.
 
-import { chromium } from 'playwright-core';
+import { chromium, request } from 'playwright-core';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -20,9 +20,15 @@ const DASHBOARD = process.env.PRSOCIAL_DASHBOARD || 'https://prsocial-dashboard.
 const PROFILE_DIR = process.env.PRSOCIAL_PROFILE || join(homedir(), '.prsocial-ig-profile');
 const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
-const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
 const WATCH = process.argv.includes('--watch');
+const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
 const WATCH_CYCLES = Number(process.env.PRSOCIAL_WATCH_CYCLES || 20);
+// Pengali jeda antar-order. Delay layanan 15 dtk jadi 30 dtk; jitter menghindari
+// pola klik yang terlalu seragam. Ini pacing sopan, bukan teknik evasion.
+const DELAY_MULT = Number(process.env.PRSOCIAL_DELAY_MULT || 2);
+const JITTER_MS = Number(process.env.PRSOCIAL_JITTER_MS || 8000);
+// Run otomatis default headless: lebih stabil di X11 tanpa GPU. --login tetap headed.
+const HEADLESS = process.env.PRSOCIAL_HEADLESS !== '0';
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -44,6 +50,7 @@ function loadKey() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const jittered = (ms) => ms + Math.random() * JITTER_MS;
 
 function log(msg) {
   console.log(`[${new Date().toLocaleTimeString('id-ID')}] ${msg}`);
@@ -58,10 +65,10 @@ class ApiError extends Error {
 }
 
 // Panggilan ke dashboard Worker, bukan langsung api.pr.social: upstream memblokir
-// klien non-browser (Cloudflare error 1010). Cookie sesi login disimpan di konteks API.
-function makeApi(context) {
+// klien non-browser (Cloudflare error 1010). Cookie sesi login disimpan di apiCtx.
+function makeApi(apiCtx) {
   return async function api(path, opts = {}) {
-    const res = await context.request.fetch(DASHBOARD + '/api/v1' + path, {
+    const res = await apiCtx.fetch('/api/v1' + path, {
       method: opts.method || 'GET',
       headers: { 'Content-Type': 'application/json' },
       data: opts.body,
@@ -71,7 +78,7 @@ function makeApi(context) {
     try {
       data = JSON.parse(text);
     } catch {
-      throw new ApiError('not_json', `Dashboard membalas bukan JSON (HTTP ${res.status})`);
+      throw new ApiError('not_json', `Dashboard membalas bukan JSON (HTTP ${res.status()})`);
     }
     if (data.error) throw new ApiError(data.error, data.message || data.error, data.retry_after);
     return data;
@@ -101,12 +108,10 @@ export function parseTarget(url) {
 async function ensureLoggedIn(page) {
   await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(2500);
-  const loggedIn = await page.evaluate(() => {
-    const path = location.pathname;
-    if (path.startsWith('/accounts/login')) return false;
+  return page.evaluate(() => {
+    if (location.pathname.startsWith('/accounts/login')) return false;
     return !!document.querySelector('svg[aria-label="Home"], a[href="/explore/"], [aria-label="Profile"]');
   });
-  return loggedIn;
 }
 
 // Klik tombol Follow bila belum mengikuti. Idempoten: kalau sudah "Following", lewati.
@@ -169,6 +174,36 @@ async function doLike(page, shortcode) {
   return liked ? { ok: true, note: 'like terkirim' } : { ok: false, note: 'status like tidak berubah' };
 }
 
+// ---------- Browser per order ----------
+
+// Chromium dibuka hanya saat ada aksi, lalu ditutup. Crash satu order tidak
+// mematikan seluruh run dan memori tidak menumpuk selama --watch.
+function makeBrowser(chromePath) {
+  let ctx = null;
+  let page = null;
+
+  async function open() {
+    if (ctx && page && !page.isClosed()) return page;
+    ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
+      executablePath: chromePath,
+      headless: HEADLESS,
+      viewport: { width: 1280, height: 900 },
+      args: ['--disable-blink-features=AutomationControlled', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage'],
+    });
+    page = ctx.pages()[0] || (await ctx.newPage());
+    return page;
+  }
+
+  async function close() {
+    const current = ctx;
+    ctx = null;
+    page = null;
+    await current?.close().catch(() => {});
+  }
+
+  return { open, close, get context() { return ctx; } };
+}
+
 // ---------- Alur utama ----------
 
 async function main() {
@@ -183,34 +218,32 @@ async function main() {
     process.exit(1);
   }
 
-  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
-    executablePath: chromePath,
-    headless: false,
-    viewport: { width: 1280, height: 900 },
-    args: ['--disable-blink-features=AutomationControlled'],
-  });
-  const api = makeApi(context);
+  if (LOGIN_FLAG) {
+    const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+      executablePath: chromePath,
+      headless: false,
+      viewport: { width: 1280, height: 900 },
+      args: ['--disable-blink-features=AutomationControlled'],
+    });
+    const page = context.pages()[0] || (await context.newPage());
+    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded' });
+    console.log('Jendela terbuka. Login Instagram, selesaikan verifikasi bila muncul, lalu tutup jendela browser.');
+    await new Promise((resolve) => context.on('close', resolve));
+    return;
+  }
+
+  // API tidak butuh browser: APIRequestContext punya cookie jar sendiri.
+  const apiCtx = await request.newContext({ baseURL: DASHBOARD });
+  const api = makeApi(apiCtx);
+  const browser = makeBrowser(chromePath);
 
   try {
-    // Login dashboard sekali per run; cookie disimpan di context.
-    const loginRes = await context.request.post(DASHBOARD + '/login', {
-      form: { key, next: '/' },
-      maxRedirects: 0,
-    });
+    const loginRes = await apiCtx.post('/login', { form: { key, next: '/' }, maxRedirects: 0 });
     if (loginRes.status() >= 400) {
       console.error(`Login dashboard gagal (HTTP ${loginRes.status()}). Periksa PRSOCIAL_API_KEY.`);
       process.exit(1);
     }
     log('Login dashboard OK.');
-
-    const page = context.pages()[0] || (await context.newPage());
-
-    if (LOGIN_FLAG) {
-      await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded' });
-      console.log('Jendela terbuka. Login Instagram, selesaikan verifikasi bila muncul, lalu tutup jendela browser.');
-      await new Promise((resolve) => context.on('close', resolve));
-      return;
-    }
 
     const services = (await api('/services')).services || [];
     const accounts = ((await api('/accounts?limit=500')).accounts || []).filter((a) => a.status === 'active');
@@ -223,13 +256,16 @@ async function main() {
       return;
     }
 
-    if (!(await ensureLoggedIn(page))) {
+    if (!services.length) throw new Error('Tidak ada layanan dari server.');
+    if (!accounts.length) throw new Error('Tidak ada akun Instagram aktif di key ini.');
+
+    const firstPage = await browser.open();
+    if (!(await ensureLoggedIn(firstPage))) {
       console.error('Sesi Instagram belum ada di profil ini. Jalankan dulu: npm run runner -- --login');
       process.exit(1);
     }
     log('Sesi Instagram OK.');
-    if (!services.length) throw new Error('Tidak ada layanan dari server.');
-    if (!accounts.length) throw new Error('Tidak ada akun Instagram aktif di key ini.');
+    await browser.close();
 
     let done = 0;
     let skipped = 0;
@@ -254,14 +290,14 @@ async function main() {
             } catch (e) {
               log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
               if (e.code === 'empty') break;
+              if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
+                log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
+                break;
+              }
               if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
                 const waitMs = Math.min((e.retryAfter || 60) * 1000, 120000);
                 log(`Cooldown ${e.code} untuk @${account.username}: tunggu ${Math.round(waitMs / 1000)} dtk.`);
                 await sleep(waitMs);
-                break;
-              }
-              if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
-                log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
                 break;
               }
               await sleep((e.retryAfter || 30) * 1000);
@@ -293,10 +329,23 @@ async function main() {
             }
 
             log(`Order #${order.id} @${account.username}: ${service.action} ${target.type} ${target.target}.`);
+            await sleep(jittered(1500));
 
-            const result = service.action === 'follow'
-              ? await doFollow(page, target.target)
-              : await doLike(page, target.target);
+            let result;
+            try {
+              const page = await browser.open();
+              result = service.action === 'follow'
+                ? await doFollow(page, target.target)
+                : await doLike(page, target.target);
+            } catch (e) {
+              log(`Browser gagal: ${String(e.message).split('\n')[0]}. Order #${order.id} dilepas, runner lanjut.`);
+              await browser.close();
+              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              skipped++;
+              await sleep(20000);
+              continue;
+            }
+            await browser.close();
 
             if (!result.ok) {
               log(`Aksi gagal: ${result.note}. Order #${order.id} dilepas.`);
@@ -320,7 +369,9 @@ async function main() {
               }
             }
 
-            await sleep((service.delay || 15) * 1000);
+            const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
+            log(`Jeda ${Math.round(gap / 1000)} dtk sebelum order berikut.`);
+            await sleep(gap);
           }
         }
       }
@@ -332,9 +383,7 @@ async function main() {
       for (let cycle = 1; cycle <= WATCH_CYCLES; cycle++) {
         const before = done;
         await runPass();
-        if (done > before) {
-          log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
-        }
+        if (done > before) log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
         if (done >= MAX_ORDERS) break;
         const waitMs = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
         log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk lalu coba lagi (maks ${WATCH_CYCLES} putaran).`);
@@ -344,7 +393,8 @@ async function main() {
 
     log(`Selesai. Dilaporkan: ${done}. Dilewati: ${skipped}.`);
   } finally {
-    await context.close().catch(() => {});
+    await browser.close();
+    await apiCtx.dispose().catch(() => {});
   }
 }
 

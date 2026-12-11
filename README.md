@@ -176,7 +176,9 @@ Perilaku:
 - Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
 - Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).
 - `--dry-run` hanya membaca layanan dan akun, tidak mengambil order.
-- `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20). Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
+- `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20). Chromium dibuka hanya saat ada aksi lalu ditutup, jadi crash satu order tidak mematikan run dan memori tidak menumpuk. Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
 - `empty` berarti server tidak punya order untuk akun itu saat ini, bukan error; jalankan `--watch` atau coba lagi nanti.
+- `PRSOCIAL_DELAY_MULT` (default 2) mengalikan jeda layanan antar-order; `PRSOCIAL_JITTER_MS` (default 8000) menambah jeda acak. Ini pacing sopan terhadap rate limit, bukan teknik menghindari deteksi.
+- `PRSOCIAL_HEADLESS=0` memaksa jendela browser terlihat saat run; default headless agar stabil di X11.
 
 Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`.
