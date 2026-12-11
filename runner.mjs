@@ -628,6 +628,12 @@ async function main() {
     }
 
     log(`Selesai. Dilaporkan: ${done}. Dilewati: ${skipped}.`);
+    // Penanda hasil supaya bisa diperiksa otomatis tanpa membaca seluruh log.
+    if (done > 0) {
+      log(`HASIL: SUKSES ${done} task untuk @${sessionUser}.`);
+    } else {
+      log('HASIL: TIDAK ADA TASK yang berhasil diselesaikan.');
+    }
   } finally {
     await browser.close();
     await apiCtx.dispose().catch(() => {});
