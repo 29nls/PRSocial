@@ -294,14 +294,32 @@ async function main() {
     if (!services.length) throw new Error('Tidak ada layanan dari server.');
     if (!accounts.length) throw new Error('Tidak ada akun Instagram aktif di key ini.');
 
-    const firstPage = await browser.open();
-    if (!(await ensureLoggedIn(firstPage))) {
+    // Chromium bisa crash saat membuka Instagram (terlihat di X11). Coba beberapa kali
+    // sebelum menyerah; unit systemd juga mengulang proses bila ini gagal total.
+    let sessionUser = null;
+    let loginOk = false;
+    for (let attempt = 1; attempt <= 3 && !loginOk; attempt++) {
+      try {
+        const firstPage = await browser.open();
+        loginOk = await ensureLoggedIn(firstPage);
+        if (loginOk) sessionUser = await loggedInUsername(firstPage);
+      } catch (e) {
+        log(`Percobaan ${attempt}/3 membuka Instagram gagal: ${String(e.message).split('\n')[0]}`);
+        await browser.close();
+        await sleep(10000 * attempt);
+        continue;
+      }
+      await browser.close();
+      if (!loginOk) {
+        log(`Percobaan ${attempt}/3: sesi Instagram tidak terbaca.`);
+        await sleep(10000 * attempt);
+      }
+    }
+    if (!loginOk) {
       console.error('Sesi Instagram belum ada di profil ini. Jalankan dulu: npm run runner -- --login');
       process.exit(1);
     }
     log('Sesi Instagram OK.');
-    const sessionUser = await loggedInUsername(firstPage);
-    await browser.close();
     if (!sessionUser) {
       console.error('Tidak bisa membaca username Instagram yang login. Jalankan --login lagi.');
       process.exit(1);
