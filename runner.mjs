@@ -473,13 +473,31 @@ async function main() {
                 // account_paused bisa berarti akun diistirahatkan server sampai sehari.
                 // Menunggu selama itu di dalam satu proses tidak berguna: berhenti dan beri tahu.
                 if (e.code === 'account_paused' && waitMs > 3600 * 1000) {
-                  const hours = (waitMs / 3600000).toFixed(1);
-                  throw new Error(
-                    `@${account.username} sedang diistirahatkan server (account_paused) sekitar ${hours} jam. ` +
-                    `Tidak ada order yang bisa dikerjakan sampai itu selesai. ` +
-                    `Lihat /accounts/limits untuk rest_until dan rest_reason. ` +
-                    `Kalau ada akun lain yang tidak di-rest, login Instagram dengan akun itu lalu jalankan runner lagi.`
-                  );
+                  // Rest panjang (bisa sehari). Mode default menunggu sampai rest_until
+                  // selesai lalu lanjut; PRSOCIAL_WAIT_REST=0 untuk langsung berhenti.
+                  if (process.env.PRSOCIAL_WAIT_REST === '0') {
+                    const hours = (waitMs / 3600000).toFixed(1);
+                    throw new Error(
+                      `@${account.username} sedang diistirahatkan server (account_paused) sekitar ${hours} jam. ` +
+                      `Lihat /accounts/limits untuk rest_until dan rest_reason.`
+                    );
+                  }
+                  let restUntil = Date.now() + waitMs;
+                  try {
+                    const lim = await api(`/accounts/limits?usernames=${encodeURIComponent(account.username)}`);
+                    const row = (lim.accounts || [])[0];
+                    if (row && row.rest_until) restUntil = Date.parse(row.rest_until);
+                    log(`@${account.username} rest (${row?.rest_reason || 'refusals'}) sampai ${new Date(restUntil).toLocaleString('id-ID')}.`);
+                  } catch { /* pakai retry_after sebagai perkiraan */ }
+                  // Tunggu dalam potongan 15 menit sambil mencatat sisa waktu.
+                  while (Date.now() < restUntil) {
+                    const left = restUntil - Date.now();
+                    log(`Menunggu rest @${account.username}: sisa ${(left / 3600000).toFixed(1)} jam.`);
+                    await sleep(Math.min(left, 15 * 60 * 1000));
+                  }
+                  log(`Rest @${account.username} selesai. Lanjut mengambil order.`);
+                  missStreak.delete(slot);
+                  break;
                 }
                 cooldownUntil.set(slot, Date.now() + waitMs);
                 log(`${e.code} untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff), jangan polling.`);
