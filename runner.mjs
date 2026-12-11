@@ -118,19 +118,23 @@ async function ensureLoggedIn(page) {
 async function doFollow(page, username) {
   await page.goto(`https://www.instagram.com/${username}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(3000);
-  const state = await page.evaluate(() => {
+  // textContent tombol Instagram menyertakan label ikon, mis. "FollowingDown chevron icon".
+  // Cocokkan dengan prefix, bukan sama persis.
+  const readState = () => page.evaluate(() => {
     const buttons = [...document.querySelectorAll('button, div[role="button"]')];
-    const find = (label) => buttons.find((b) => (b.textContent || '').trim().toLowerCase() === label);
-    if (find('following') || find('requested')) return 'already';
-    if (find('follow')) return 'follow';
+    const text = (b) => (b.textContent || '').trim().toLowerCase();
+    if (buttons.some((b) => text(b).startsWith('following') || text(b).startsWith('requested'))) return 'already';
+    if (buttons.some((b) => text(b).startsWith('follow'))) return 'follow';
     return 'missing';
   });
-  if (state === 'already') return { ok: true, note: 'sudah follow' };
+
+  const state = await readState();
+  if (state === 'already') return { ok: false, already: true, note: 'sudah follow sebelum order ini, tidak ada aksi' };
   if (state !== 'follow') return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)' };
 
   const clicked = await page.evaluate(() => {
     const buttons = [...document.querySelectorAll('button, div[role="button"]')];
-    const btn = buttons.find((b) => (b.textContent || '').trim().toLowerCase() === 'follow');
+    const btn = buttons.find((b) => (b.textContent || '').trim().toLowerCase().startsWith('follow'));
     if (!btn) return false;
     btn.click();
     return true;
@@ -138,14 +142,9 @@ async function doFollow(page, username) {
   if (!clicked) return { ok: false, note: 'klik Follow gagal' };
   await sleep(2500);
 
-  const nowFollowing = await page.evaluate(() => {
-    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
-    return buttons.some((b) => {
-      const t = (b.textContent || '').trim().toLowerCase();
-      return t === 'following' || t === 'requested';
-    });
-  });
-  return nowFollowing ? { ok: true, note: 'follow terkirim' } : { ok: false, note: 'status follow tidak berubah' };
+  return (await readState()) === 'already'
+    ? { ok: true, note: 'follow terkirim' }
+    : { ok: false, note: 'status follow tidak berubah setelah klik' };
 }
 
 // Like post target. Kalau sudah like, lewati.
@@ -157,7 +156,7 @@ async function doLike(page, shortcode) {
     if (!btn) return 'missing';
     return btn.getAttribute('aria-label') === 'Unlike' ? 'already' : 'like';
   });
-  if (state === 'already') return { ok: true, note: 'sudah like' };
+  if (state === 'already') return { ok: false, already: true, note: 'sudah like sebelum order ini, tidak ada aksi' };
   if (state !== 'like') return { ok: false, note: 'tombol Like tidak ditemukan' };
 
   const clicked = await page.evaluate(() => {
@@ -269,6 +268,9 @@ async function main() {
 
     let done = 0;
     let skipped = 0;
+    // Cooldown per "layanan:akun" diingat lintas putaran. Tanpa ini, putaran
+    // berikutnya menembak server sebelum retry_after habis dan flood bisa memanjang.
+    const cooldownUntil = new Map();
 
     async function runPass() {
       for (const service of services) {
@@ -282,6 +284,13 @@ async function main() {
             continue;
           }
 
+          const slot = `${service.service_id}:${account.username}`;
+          const waitLeft = (cooldownUntil.get(slot) || 0) - Date.now();
+          if (waitLeft > 0) {
+            log(`@${account.username} layanan ${service.service_id} masih cooldown ${Math.round(waitLeft / 1000)} dtk. Lewati putaran ini.`);
+            continue;
+          }
+
           for (let n = 0; n < MAX_ORDERS && done < MAX_ORDERS; n++) {
             let order;
             try {
@@ -289,15 +298,21 @@ async function main() {
               order = res.response || {};
             } catch (e) {
               log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
-              if (e.code === 'empty') break;
+              if (e.code === 'empty') {
+                const waitMs = Math.min((e.retryAfter || 60) * 1000, 180000);
+                cooldownUntil.set(slot, Date.now() + waitMs);
+                break;
+              }
               if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
-                log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
+                log(`Akun @${account.username} diblokir server (${e.code}). Lewati slot ini 30 menit.`);
+                cooldownUntil.set(slot, Date.now() + 30 * 60 * 1000);
                 break;
               }
               if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
-                const waitMs = Math.min((e.retryAfter || 60) * 1000, 120000);
-                log(`Cooldown ${e.code} untuk @${account.username}: tunggu ${Math.round(waitMs / 1000)} dtk.`);
-                await sleep(waitMs);
+                // Tambah 5 dtk margin supaya tidak menembak tepat di batas retry_after.
+                const waitMs = Math.min((e.retryAfter || 60) * 1000, 180000) + 5000;
+                cooldownUntil.set(slot, Date.now() + waitMs);
+                log(`Cooldown ${e.code} untuk @${account.username} layanan ${service.service_id}: tunggu ${Math.round(waitMs / 1000)} dtk.`);
                 break;
               }
               await sleep((e.retryAfter || 30) * 1000);
@@ -348,10 +363,11 @@ async function main() {
             await browser.close();
 
             if (!result.ok) {
-              log(`Aksi gagal: ${result.note}. Order #${order.id} dilepas.`);
+              const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
+              log(`${tag}: ${result.note}. Order #${order.id} dilepas tanpa dilaporkan.`);
               await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
               skipped++;
-              await sleep(15000);
+              if (!result.already) await sleep(15000);
               continue;
             }
 
