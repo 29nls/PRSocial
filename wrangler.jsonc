@@ -19,4 +19,15 @@
   "secrets": {
     "required": ["PRSOCIAL_API_KEY"]
   }
+,
+  "ratelimits": [
+    {
+      "name": "LOGIN_LIMIT",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    }
+  ]
 }
