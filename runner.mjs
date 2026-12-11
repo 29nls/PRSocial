@@ -1,0 +1,331 @@
+// Runner lokal PR.SOCIAL: ambil order, lakukan follow/like di Instagram lewat browser
+// yang sudah login (profil persisten), lalu laporkan ke dashboard.
+//
+// Peringatan: aksi otomatis di Instagram melanggar Terms of Service mereka. Akun bisa
+// dibatasi, kena checkpoint, atau banned permanen. PR.SOCIAL juga bisa menganggap reward
+// tidak sah. Semua risiko ada di pemilik akun.
+//
+// Jalankan: npm run runner
+// Login sekali: npm run runner -- --login   (buka jendela, login Instagram, lalu tutup)
+//
+// Butuh: playwright-core + Chromium Playwright di ~/.cache/ms-playwright.
+// Key dibaca dari .env (PRSOCIAL_API_KEY), tidak pernah dicetak.
+
+import { chromium } from 'playwright-core';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const DASHBOARD = process.env.PRSOCIAL_DASHBOARD || 'https://prsocial-dashboard.maceng.workers.dev';
+const PROFILE_DIR = process.env.PRSOCIAL_PROFILE || join(homedir(), '.prsocial-ig-profile');
+const LOGIN_FLAG = process.argv.includes('--login');
+const DRY_RUN = process.argv.includes('--dry-run');
+const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
+
+function findChrome() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const root = join(homedir(), '.cache', 'ms-playwright');
+  if (!existsSync(root)) return null;
+  for (const dir of readdirSync(root).sort().reverse()) {
+    const candidate = join(root, dir, 'chrome-linux64', 'chrome');
+    if (dir.startsWith('chromium-') && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function loadKey() {
+  if (process.env.PRSOCIAL_API_KEY) return process.env.PRSOCIAL_API_KEY.trim();
+  const envPath = join(process.cwd(), '.env');
+  if (!existsSync(envPath)) return '';
+  const match = readFileSync(envPath, 'utf8').match(/^PRSOCIAL_API_KEY=(.*)$/m);
+  return match ? match[1].trim() : '';
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function log(msg) {
+  console.log(`[${new Date().toLocaleTimeString('id-ID')}] ${msg}`);
+}
+
+class ApiError extends Error {
+  constructor(code, message, retryAfter) {
+    super(message);
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+// Panggilan ke dashboard Worker, bukan langsung api.pr.social: upstream memblokir
+// klien non-browser (Cloudflare error 1010). Cookie sesi login disimpan di konteks API.
+function makeApi(context) {
+  return async function api(path, opts = {}) {
+    const res = await context.request.fetch(DASHBOARD + '/api/v1' + path, {
+      method: opts.method || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      data: opts.body,
+    });
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new ApiError('not_json', `Dashboard membalas bukan JSON (HTTP ${res.status})`);
+    }
+    if (data.error) throw new ApiError(data.error, data.message || data.error, data.retry_after);
+    return data;
+  };
+}
+
+// ---------- Aksi Instagram ----------
+
+// URL PR.SOCIAL menunjuk ke profil/post Instagram. Kembalikan {type, target}.
+export function parseTarget(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.replace(/^www\./, '');
+  if (host !== 'instagram.com') return null;
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (!parts.length) return null;
+  if (parts[0] === 'p' || parts[0] === 'reel' || parts[0] === 'tv') {
+    return { type: 'post', target: parts[1] };
+  }
+  return { type: 'profile', target: parts[0] };
+}
+
+async function ensureLoggedIn(page) {
+  await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(2500);
+  const loggedIn = await page.evaluate(() => {
+    const path = location.pathname;
+    if (path.startsWith('/accounts/login')) return false;
+    return !!document.querySelector('svg[aria-label="Home"], a[href="/explore/"], [aria-label="Profile"]');
+  });
+  return loggedIn;
+}
+
+// Klik tombol Follow bila belum mengikuti. Idempoten: kalau sudah "Following", lewati.
+async function doFollow(page, username) {
+  await page.goto(`https://www.instagram.com/${username}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(3000);
+  const state = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
+    const find = (label) => buttons.find((b) => (b.textContent || '').trim().toLowerCase() === label);
+    if (find('following') || find('requested')) return 'already';
+    if (find('follow')) return 'follow';
+    return 'missing';
+  });
+  if (state === 'already') return { ok: true, note: 'sudah follow' };
+  if (state !== 'follow') return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)' };
+
+  const clicked = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
+    const btn = buttons.find((b) => (b.textContent || '').trim().toLowerCase() === 'follow');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  });
+  if (!clicked) return { ok: false, note: 'klik Follow gagal' };
+  await sleep(2500);
+
+  const nowFollowing = await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
+    return buttons.some((b) => {
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t === 'following' || t === 'requested';
+    });
+  });
+  return nowFollowing ? { ok: true, note: 'follow terkirim' } : { ok: false, note: 'status follow tidak berubah' };
+}
+
+// Like post target. Kalau sudah like, lewati.
+async function doLike(page, shortcode) {
+  await page.goto(`https://www.instagram.com/p/${shortcode}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(3000);
+  const state = await page.evaluate(() => {
+    const btn = document.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]');
+    if (!btn) return 'missing';
+    return btn.getAttribute('aria-label') === 'Unlike' ? 'already' : 'like';
+  });
+  if (state === 'already') return { ok: true, note: 'sudah like' };
+  if (state !== 'like') return { ok: false, note: 'tombol Like tidak ditemukan' };
+
+  const clicked = await page.evaluate(() => {
+    const svg = document.querySelector('svg[aria-label="Like"]');
+    if (!svg) return false;
+    const btn = svg.closest('button, div[role="button"]') || svg;
+    btn.click();
+    return true;
+  });
+  if (!clicked) return { ok: false, note: 'klik Like gagal' };
+  await sleep(2500);
+
+  const liked = await page.evaluate(() => !!document.querySelector('svg[aria-label="Unlike"]'));
+  return liked ? { ok: true, note: 'like terkirim' } : { ok: false, note: 'status like tidak berubah' };
+}
+
+// ---------- Alur utama ----------
+
+async function main() {
+  const key = loadKey();
+  if (!key) {
+    console.error('PRSOCIAL_API_KEY tidak ditemukan. Isi .env atau set environment variable.');
+    process.exit(1);
+  }
+  const chromePath = findChrome();
+  if (!chromePath) {
+    console.error('Chromium Playwright tidak ditemukan. Jalankan: npx playwright install chromium');
+    process.exit(1);
+  }
+
+  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+    executablePath: chromePath,
+    headless: false,
+    viewport: { width: 1280, height: 900 },
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
+  const api = makeApi(context);
+
+  try {
+    // Login dashboard sekali per run; cookie disimpan di context.
+    const loginRes = await context.request.post(DASHBOARD + '/login', {
+      form: { key, next: '/' },
+      maxRedirects: 0,
+    });
+    if (loginRes.status() >= 400) {
+      console.error(`Login dashboard gagal (HTTP ${loginRes.status()}). Periksa PRSOCIAL_API_KEY.`);
+      process.exit(1);
+    }
+    log('Login dashboard OK.');
+
+    const page = context.pages()[0] || (await context.newPage());
+
+    if (LOGIN_FLAG) {
+      await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded' });
+      console.log('Jendela terbuka. Login Instagram, selesaikan verifikasi bila muncul, lalu tutup jendela browser.');
+      await new Promise((resolve) => context.on('close', resolve));
+      return;
+    }
+
+    const services = (await api('/services')).services || [];
+    const accounts = ((await api('/accounts?limit=500')).accounts || []).filter((a) => a.status === 'active');
+
+    if (DRY_RUN) {
+      log(`Dry run: login dashboard OK, ${services.length} layanan, ${accounts.length} akun aktif.`);
+      for (const s of services) log(`  layanan ${s.service_id}: ${s.name} (${s.action}), reward $${s.reward}, jeda ${s.delay} dtk`);
+      for (const a of accounts) log(`  akun @${a.username}, status ${a.status}, konfirmasi ${a.confirm ? a.confirm.state : '-'}`);
+      log('Dry run tidak mengambil order dan tidak menyentuh Instagram.');
+      return;
+    }
+
+    if (!(await ensureLoggedIn(page))) {
+      console.error('Sesi Instagram belum ada di profil ini. Jalankan dulu: npm run runner -- --login');
+      process.exit(1);
+    }
+    log('Sesi Instagram OK.');
+    if (!services.length) throw new Error('Tidak ada layanan dari server.');
+    if (!accounts.length) throw new Error('Tidak ada akun Instagram aktif di key ini.');
+
+    let done = 0;
+    let skipped = 0;
+
+    for (const service of services) {
+      if (done >= MAX_ORDERS) break;
+      log(`Layanan ${service.service_id} ${service.name} (aksi ${service.action}), reward $${service.reward}, jeda ${service.delay} dtk.`);
+
+      for (const account of accounts) {
+        if (done >= MAX_ORDERS) break;
+        if (account.confirm && account.confirm.state === 'none' && service.action !== 'like') {
+          log(`@${account.username} belum terkonfirmasi. Lewati follow; kerjakan like dulu.`);
+          continue;
+        }
+
+        for (let n = 0; n < MAX_ORDERS && done < MAX_ORDERS; n++) {
+          let order;
+          try {
+            const res = await api(`/getOrder?service_id=${service.service_id}&account_identity=${encodeURIComponent(account.username)}`);
+            order = res.response || {};
+          } catch (e) {
+            log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
+            if (e.code === 'empty') break;
+            if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
+              log(`Akun @${account.username} diblokir server (${e.code}). Berhenti untuk akun ini.`);
+              break;
+            }
+            await sleep((e.retryAfter || 30) * 1000);
+            continue;
+          }
+          if (!order.id || !order.url) {
+            log('Server tidak mengembalikan order yang valid. Berhenti.');
+            break;
+          }
+
+          const target = parseTarget(order.url);
+          if (!target) {
+            log(`Order #${order.id}: URL tidak dikenali (${order.url}). Lepas.`);
+            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
+          if (target.type === 'profile' && service.action !== 'follow') {
+            log(`Order #${order.id}: target profil tapi aksi ${service.action}. Lewati dan lepas.`);
+            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
+          if (target.type === 'post' && service.action !== 'like') {
+            log(`Order #${order.id}: target post tapi aksi ${service.action}. Lewati dan lepas.`);
+            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
+
+          log(`Order #${order.id} @${account.username}: ${service.action} ${target.type} ${target.target}.`);
+
+          const result = service.action === 'follow'
+            ? await doFollow(page, target.target)
+            : await doLike(page, target.target);
+
+          if (!result.ok) {
+            log(`Aksi gagal: ${result.note}. Order #${order.id} dilepas.`);
+            await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+            skipped++;
+            await sleep(15000);
+            continue;
+          }
+
+          await sleep(3000);
+          try {
+            await api(`/report`, { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.id, account: account.username }] }) });
+            log(`Order #${order.id} dilaporkan (${result.note}).`);
+            done++;
+          } catch (e) {
+            log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang; cek dashboard.`);
+            if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e.code)) {
+              skipped++;
+            } else {
+              throw e;
+            }
+          }
+
+          await sleep((service.delay || 15) * 1000);
+        }
+      }
+    }
+
+    log(`Selesai. Dilaporkan: ${done}. Dilewati: ${skipped}.`);
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// Jalankan hanya saat dieksekusi langsung, supaya test bisa mengimpor parseTarget.
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  main().catch((e) => {
+    console.error('Runner berhenti:', e.message);
+    process.exit(1);
+  });
+}

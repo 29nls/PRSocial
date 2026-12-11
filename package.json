@@ -7,9 +7,11 @@
     "start": "bun run server.ts",
     "dev": "bun run server.ts",
     "dev:worker": "wrangler dev",
+    "runner": "node runner.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
+    "playwright-core": "^1.66.0",
     "wrangler": "^4.173.0"
   }
 }

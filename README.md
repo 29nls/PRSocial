@@ -75,7 +75,9 @@ Hentikan server dengan `Ctrl+C` di terminal.
 | `server.ts` | Server proxy lokal untuk jalan dengan Bun. Server meneruskan permintaan browser ke `https://api.pr.social/api/v1`. Server menambahkan API key dari environment variable. Server hanya berjalan di `127.0.0.1:3000`. |
 | `worker.ts` | Worker Cloudflare untuk produksi. Isinya proxy yang sama dengan `server.ts`: meneruskan `/api/v1/*` ke PR.SOCIAL Worker API dan menambahkan key dari secret Worker. |
 | `wrangler.jsonc` | Konfigurasi deploy Cloudflare: nama Worker `prsocial-dashboard`, folder aset `public/`, dan secret wajib `PRSOCIAL_API_KEY`. |
-| `package.json` | Nama proyek dan perintah jalan: `bun run start` untuk lokal, `npm run dev:worker` untuk Worker lokal, dan `npm run deploy` untuk produksi. |
+| `package.json` | Nama proyek dan perintah jalan: `bun run start` untuk lokal, `npm run dev:worker` untuk Worker lokal, `npm run deploy` untuk produksi, dan `npm run runner` untuk runner otomatis. |
+| `runner.mjs` | Runner lokal Playwright: ambil order, lakukan follow/like di Instagram lewat browser yang sudah login, lalu lapor ke dashboard. Lihat bagian Runner otomatis. |
+| `runner.test.mjs` | Self-check kecil untuk pembacaan URL target. Jalankan `node --test runner.test.mjs`. |
 | `.env` | Key asli Anda. File ini hanya untuk komputer Anda. Jangan bagikan dan jangan commit. |
 | `.env.example` | Contoh isi `.env` yang aman dibagikan. Isi file ini hanya contoh, bukan key asli. |
 | `.gitignore` | Daftar file yang Git abaikan: `.env`, `node_modules/`, `.wrangler/`, dan `.dev.vars*`. |
@@ -103,7 +105,7 @@ npm run deploy
 
 Perintah `secret put` membaca key dari input terminal, bukan dari file yang di-commit. URL `*.workers.dev` dicetak Wrangler saat deploy selesai. Untuk menjalankan Worker yang sama di komputer sendiri, jalankan `npm run dev:worker`. Wrangler membaca `PRSOCIAL_API_KEY` dari file `.env` lokal Anda.
 
-Catatan: URL produksi dapat diakses siapa pun yang mengetahui alamatnya. Key tetap aman karena hanya dibaca Worker dari secret, tetapi halaman dashboard dan proxy API terbuka untuk pengunjung alamat tersebut.
+Catatan: URL produksi terbuka, tetapi dashboard dan proxy API terkunci login API key. Halaman `/login` publik; data baru terbuka setelah key yang benar dimasukkan.
 
 ## Keamanan
 
@@ -123,3 +125,50 @@ Browser menyimpan data berikut di `localStorage`:
 - `prsocial.earnings` — catatan penghasilan lokal. Catatan ini hanya perkiraan dari laporan yang diterima server. Catatan ini bukan saldo resmi PR.SOCIAL.
 
 Data ini hanya ada di browser Anda. Data ini tidak dikirim ke server lain.
+
+## Login dashboard
+
+Buka URL Worker, lalu masukkan API key PR.SOCIAL di halaman login. Worker menukar key dengan cookie sesi `HttpOnly` bertanda tangan HMAC yang berlaku 24 jam. Key tidak disimpan di browser. Tombol **Keluar** ada di kanan atas dashboard. Merotasi key di PR.SOCIAL dan mengganti secret Worker otomatis membatalkan semua sesi lama. Percobaan login dibatasi 10 kali per menit per IP.
+
+## Runner otomatis (follow/like)
+
+`runner.mjs` menjalankan aksi follow/like di Instagram memakai browser Chromium yang sudah login dengan akun Instagram Anda sendiri, lalu melaporkan order ke dashboard.
+
+**Peringatan.** Aksi otomatis di Instagram melanggar Terms of Service Instagram. Akun bisa dibatasi, kena checkpoint, atau banned permanen. PR.SOCIAL juga bisa menganggap reward tidak sah. Semua risiko ada di pemilik akun. Jalankan hanya bila Anda menerima risiko itu.
+
+Syarat:
+
+```bash
+npm install
+npx playwright install chromium
+```
+
+Login Instagram sekali (jendela browser terbuka, login, lalu tutup jendela):
+
+```bash
+npm run runner -- --login
+```
+
+Uji tanpa menyentuh Instagram dan tanpa mengambil order:
+
+```bash
+npm run runner -- --dry-run
+```
+
+Jalankan:
+
+```bash
+npm run runner
+```
+
+Perilaku:
+
+- Runner login ke dashboard memakai `PRSOCIAL_API_KEY` dari `.env`, lalu memanggil proxy Worker. Panggilan langsung ke `api.pr.social` ditolak Cloudflare (error 1010), jadi proxy wajib.
+- Profil browser disimpan di `~/.prsocial-ig-profile`, terpisah dari browser harian Anda.
+- Runner berhenti untuk sebuah akun bila server menolak dengan `account_not_confirmed`, `account_check_pending`, `account_check_failed`, atau `account_not_linked`.
+- Order yang gagal dikerjakan dilepas dengan `/ignore` supaya tidak menahan akun. Order yang berhasil dilaporkan dengan `/report`.
+- Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
+- Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).
+- `--dry-run` hanya membaca layanan dan akun, tidak mengambil order.
+
+Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`.
