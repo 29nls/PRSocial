@@ -43,3 +43,13 @@ test('hasil /report dibaca sesuai kontrak server', async () => {
   assert.equal(readReportResult(null).ok, false);
   assert.equal(readReportResult({ results: [] }).ok, false);
 });
+
+test('backoff tumbuh eksponensial dan berhenti di batas', async () => {
+  const { nextBackoff } = await import('./runner.mjs');
+  assert.equal(nextBackoff(1, 90000, 600000), 90000);
+  assert.equal(nextBackoff(2, 90000, 600000), 180000);
+  assert.equal(nextBackoff(3, 90000, 600000), 360000);
+  assert.equal(nextBackoff(4, 90000, 600000), 600000); // cap
+  assert.equal(nextBackoff(9, 90000, 600000), 600000);
+  assert.equal(nextBackoff(0, 90000, 600000), 90000); // dijepit ke 1
+});

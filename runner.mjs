@@ -93,6 +93,13 @@ export function actionFitsTarget(action, target) {
   return `aksi tidak didukung: ${action}`;
 }
 
+// Backoff eksponensial untuk percobaan ke-n (1-based). retry_after server tidak
+// dipakai sebagai waktu tunggu karena setiap panggilan memperpanjang flood.
+export function nextBackoff(attempt, baseMs, maxMs) {
+  const n = Math.max(1, Math.floor(attempt));
+  return Math.min(baseMs * 2 ** (n - 1), maxMs);
+}
+
 // Baca hasil /report. Server membalas HTTP 200 dengan results[].ok hanya saat
 // diterima; saat gagal hanya ada results[].error. Dashboard memakai `if (r.ok)`.
 export function readReportResult(rep) {
@@ -283,9 +290,20 @@ async function main() {
 
     let done = 0;
     let skipped = 0;
-    // Cooldown per "layanan:akun" diingat lintas putaran. Tanpa ini, putaran
-    // berikutnya menembak server sebelum retry_after habis dan flood bisa memanjang.
+    // Cooldown per "layanan:akun" diingat lintas putaran.
+    // retry_after dari server BUKAN waktu tunggu nyata: setiap percobaan getOrder
+    // memperpanjang jendela flood, jadi polling rapat justru menjaga flood hidup.
+    // Terbukti: diam 180 dtk lalu satu panggilan -> "empty" (bukan "flood").
+    // Karena itu pakai backoff eksponensial per slot, bukan angka retry_after.
     const cooldownUntil = new Map();
+    const missStreak = new Map();
+    const BACKOFF_BASE_MS = Number(process.env.PRSOCIAL_BACKOFF_BASE_MS || 90000);
+    const BACKOFF_MAX_MS = Number(process.env.PRSOCIAL_BACKOFF_MAX_MS || 600000);
+    const backoffFor = (slot) => {
+      const n = (missStreak.get(slot) || 0) + 1;
+      missStreak.set(slot, n);
+      return nextBackoff(n, BACKOFF_BASE_MS, BACKOFF_MAX_MS);
+    };
 
     async function runPass() {
       for (const service of services) {
@@ -314,8 +332,9 @@ async function main() {
             } catch (e) {
               log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
               if (e.code === 'empty') {
-                const waitMs = Math.min((e.retryAfter || 60) * 1000, 180000);
+                const waitMs = backoffFor(slot);
                 cooldownUntil.set(slot, Date.now() + waitMs);
+                log(`Kosong untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff).`);
                 break;
               }
               if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
@@ -324,10 +343,9 @@ async function main() {
                 break;
               }
               if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
-                // Tambah 5 dtk margin supaya tidak menembak tepat di batas retry_after.
-                const waitMs = Math.min((e.retryAfter || 60) * 1000, 180000) + 5000;
+                const waitMs = backoffFor(slot);
                 cooldownUntil.set(slot, Date.now() + waitMs);
-                log(`Cooldown ${e.code} untuk @${account.username} layanan ${service.service_id}: tunggu ${Math.round(waitMs / 1000)} dtk.`);
+                log(`${e.code} untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff), jangan polling.`);
                 break;
               }
               await sleep((e.retryAfter || 30) * 1000);
@@ -337,6 +355,7 @@ async function main() {
               log('Server tidak mengembalikan order yang valid. Berhenti.');
               break;
             }
+            missStreak.delete(slot);
 
             const target = parseTarget(order.url);
             if (!target) {
@@ -437,8 +456,14 @@ async function main() {
         await runPass();
         if (done > before) log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
         if (done >= MAX_ORDERS) break;
-        const waitMs = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
-        log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk lalu coba lagi (maks ${WATCH_CYCLES} putaran).`);
+        // Ikuti backoff terpanjang yang tersisa, bukan jeda tetap: polling rapat
+        // memperpanjang flood di sisi server.
+        const now = Date.now();
+        let longest = 0;
+        for (const until of cooldownUntil.values()) longest = Math.max(longest, until - now);
+        const base = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
+        const waitMs = Math.max(base, Math.min(longest, BACKOFF_MAX_MS));
+        log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk (backoff terpanjang) lalu coba lagi (maks ${WATCH_CYCLES} putaran).`);
         await sleep(waitMs);
       }
     }
