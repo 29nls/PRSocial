@@ -297,13 +297,105 @@ async function main() {
     // Karena itu pakai backoff eksponensial per slot, bukan angka retry_after.
     const cooldownUntil = new Map();
     const missStreak = new Map();
-    const BACKOFF_BASE_MS = Number(process.env.PRSOCIAL_BACKOFF_BASE_MS || 90000);
-    const BACKOFF_MAX_MS = Number(process.env.PRSOCIAL_BACKOFF_MAX_MS || 600000);
+    // Dokumen PR.SOCIAL: empty -> cooldown 60 dtk; flood -> tunggu retry_after.
+    // Backoff eksponensial hanya untuk pengaman bila retry_after tidak ada.
+    const BACKOFF_BASE_MS = Number(process.env.PRSOCIAL_BACKOFF_BASE_MS || 60000);
+    const BACKOFF_MAX_MS = Number(process.env.PRSOCIAL_BACKOFF_MAX_MS || 300000);
     const backoffFor = (slot) => {
       const n = (missStreak.get(slot) || 0) + 1;
       missStreak.set(slot, n);
       return nextBackoff(n, BACKOFF_BASE_MS, BACKOFF_MAX_MS);
     };
+
+
+    // Mode batch (direkomendasikan dokumen): satu panggilan /getOrders mengambil
+    // order untuk semua akun bebas sekaligus. Lebih sedikit request dan server
+    // sendiri yang memilih akun (least recently worked first).
+    async function runBatchPass() {
+      for (const service of services) {
+        if (done >= MAX_ORDERS) break;
+        const slot = `batch:${service.service_id}`;
+        const waitLeft = (cooldownUntil.get(slot) || 0) - Date.now();
+        if (waitLeft > 0) {
+          log(`Layanan ${service.service_id} masih cooldown ${Math.round(waitLeft / 1000)} dtk (batch).`);
+          continue;
+        }
+        log(`Batch layanan ${service.service_id} ${service.name} (${service.action}), avail ${service.available}.`);
+        let issued = [];
+        try {
+          const res = await api('/getOrders', { method: 'POST', body: JSON.stringify({ service_id: service.service_id, count: 50 }) });
+          issued = res.orders || [];
+        } catch (e) {
+          log(`Batch gagal: ${e.code || ''} ${e.message}`);
+          const waitMs = (e.retryAfter ? e.retryAfter * 1000 : backoffFor(slot)) + 3000;
+          cooldownUntil.set(slot, Date.now() + waitMs);
+          log(`Diam ${Math.round(waitMs / 1000)} dtk untuk layanan ${service.service_id}.`);
+          continue;
+        }
+        if (!issued.length) {
+          // Dokumen: empty pada /getOrders = cooldown 60 dtk untuk key pada service itu.
+          const waitMs = 60000 + Math.random() * 10000;
+          cooldownUntil.set(slot, Date.now() + waitMs);
+          log(`Batch kosong. Diam ${Math.round(waitMs / 1000)} dtk.`);
+          continue;
+        }
+        missStreak.delete(slot);
+        log(`Batch dapat ${issued.length} order.`);
+
+        for (const order of issued) {
+          if (done >= MAX_ORDERS) break;
+          const target = parseTarget(order.url);
+          const mismatch = actionFitsTarget(service.action, target);
+          if (mismatch) {
+            log(`Order #${order.order_id}: ${mismatch}. Lepas.`);
+            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
+          log(`Order #${order.order_id} @${order.account}: ${service.action} ${target.type} ${target.target}.`);
+          await sleep(jittered(1500));
+
+          let result;
+          try {
+            const page = await browser.open();
+            result = service.action === 'follow'
+              ? await doFollow(page, target.target)
+              : await doLike(page, target.target);
+          } catch (e) {
+            log(`Browser gagal: ${String(e.message).split('\n')[0]}. Lepas order #${order.order_id}.`);
+            await browser.close();
+            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            skipped++;
+            await sleep(20000);
+            continue;
+          }
+          await browser.close();
+
+          if (!result.ok) {
+            const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
+            log(`${tag}: ${result.note}. Order #${order.order_id} dilepas tanpa dilaporkan.`);
+            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
+
+          await sleep(3000);
+          try {
+            const rep = await api('/report', { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.order_id, account: order.account }] }) });
+            const rr = readReportResult(rep);
+            if (!rr.ok) throw new ApiError(rr.error || 'report_rejected', rr.error || 'ditolak');
+            log(`Order #${order.order_id} dilaporkan (${result.note}), status ${rr.status}.`);
+            done++;
+          } catch (e) {
+            log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.order_id} dipegang.`);
+          }
+
+          const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
+          log(`Jeda ${Math.round(gap / 1000)} dtk.`);
+          await sleep(gap);
+        }
+      }
+    }
 
     async function runPass() {
       for (const service of services) {
@@ -332,7 +424,8 @@ async function main() {
             } catch (e) {
               log(`Ambil order gagal: ${e.code || ''} ${e.message}`);
               if (e.code === 'empty') {
-                const waitMs = backoffFor(slot);
+                // Dokumen: empty memulai cooldown 60 dtk untuk akun ini pada service ini.
+                const waitMs = (e.retryAfter ? e.retryAfter * 1000 : backoffFor(slot)) + 3000;
                 cooldownUntil.set(slot, Date.now() + waitMs);
                 log(`Kosong untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff).`);
                 break;
@@ -343,7 +436,8 @@ async function main() {
                 break;
               }
               if (e.code === 'flood' || e.code === 'account_limit' || e.code === 'account_paused') {
-                const waitMs = backoffFor(slot);
+                // flood juga dipakai saat akun masih memegang assignment (TTL 600 dtk).
+                const waitMs = (e.retryAfter ? e.retryAfter * 1000 : backoffFor(slot)) + 5000;
                 cooldownUntil.set(slot, Date.now() + waitMs);
                 log(`${e.code} untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff), jangan polling.`);
                 break;
@@ -448,12 +542,14 @@ async function main() {
       }
     }
 
+    const useBatch = process.env.PRSOCIAL_MODE !== 'single';
+
     if (!WATCH) {
-      await runPass();
+      await (useBatch ? runBatchPass() : runPass());
     } else {
       for (let cycle = 1; cycle <= WATCH_CYCLES; cycle++) {
         const before = done;
-        await runPass();
+        await (useBatch ? runBatchPass() : runPass());
         if (done > before) log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
         if (done >= MAX_ORDERS) break;
         // Ikuti backoff terpanjang yang tersisa, bukan jeda tetap: polling rapat
