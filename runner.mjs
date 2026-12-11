@@ -127,6 +127,20 @@ export function parseTarget(url) {
   return { type: 'profile', target: parts[0] };
 }
 
+// Username Instagram yang sedang login di profil ini. Penting: aksi harus
+// dikerjakan akun yang sama dengan account pada order, kalau tidak reward hangus.
+async function loggedInUsername(page) {
+  await page.goto('https://www.instagram.com/accounts/edit/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(5000);
+  if (page.url().includes('/accounts/login')) return null;
+  return page.evaluate(() => {
+    const link = [...document.querySelectorAll('a[href^="/"]')]
+      .map((a) => a.getAttribute('href'))
+      .find((h) => h && h.split('/').filter(Boolean).length === 1 && !['reels', 'explore', 'popular', 'direct', 'accounts'].includes(h.split('/').filter(Boolean)[0]));
+    return link ? link.split('/').filter(Boolean)[0] : null;
+  });
+}
+
 async function ensureLoggedIn(page) {
   await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(2500);
@@ -286,7 +300,18 @@ async function main() {
       process.exit(1);
     }
     log('Sesi Instagram OK.');
+    const sessionUser = await loggedInUsername(firstPage);
     await browser.close();
+    if (!sessionUser) {
+      console.error('Tidak bisa membaca username Instagram yang login. Jalankan --login lagi.');
+      process.exit(1);
+    }
+    log(`Sesi Instagram login sebagai @${sessionUser}. Hanya order untuk akun ini yang dikerjakan.`);
+    const workable = accounts.filter((a) => a.username.toLowerCase() === sessionUser.toLowerCase());
+    if (!workable.length) {
+      console.error(`Akun @${sessionUser} tidak ada di daftar akun aktif key ini. Tidak ada yang bisa dikerjakan.`);
+      process.exit(1);
+    }
 
     let done = 0;
     let skipped = 0;
@@ -344,6 +369,13 @@ async function main() {
 
         for (const order of issued) {
           if (done >= MAX_ORDERS) break;
+          // Hanya kerjakan order untuk akun yang benar-benar login di browser ini.
+          if (order.account.toLowerCase() !== sessionUser.toLowerCase()) {
+            log(`Order #${order.order_id} untuk @${order.account}, bukan @${sessionUser}. Lepas.`);
+            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            skipped++;
+            continue;
+          }
           const target = parseTarget(order.url);
           const mismatch = actionFitsTarget(service.action, target);
           if (mismatch) {
@@ -402,7 +434,7 @@ async function main() {
         if (done >= MAX_ORDERS) break;
         log(`Layanan ${service.service_id} ${service.name} (aksi ${service.action}), reward $${service.reward}, jeda ${service.delay} dtk.`);
 
-        for (const account of accounts) {
+        for (const account of workable) {
           if (done >= MAX_ORDERS) break;
           if (account.confirm && account.confirm.state === 'none' && service.action !== 'like') {
             log(`@${account.username} belum terkonfirmasi. Lewati follow; kerjakan like dulu.`);
@@ -542,7 +574,9 @@ async function main() {
       }
     }
 
-    const useBatch = process.env.PRSOCIAL_MODE !== 'single';
+    // Dokumen: empty pada /getOrders mengunci SELURUH key; empty pada /getOrder
+    // hanya mengunci akun itu. Untuk fleet kecil, single lebih jarang mengunci.
+    const useBatch = process.env.PRSOCIAL_MODE === 'batch';
 
     if (!WATCH) {
       await (useBatch ? runBatchPass() : runPass());
