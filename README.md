@@ -171,7 +171,8 @@ Perilaku:
 
 - Runner login ke dashboard memakai `PRSOCIAL_API_KEY` dari `.env`, lalu memanggil proxy Worker. Panggilan langsung ke `api.pr.social` ditolak Cloudflare (error 1010), jadi proxy wajib.
 - Profil browser disimpan di `~/.prsocial-ig-profile`, terpisah dari browser harian Anda.
-- Runner berhenti untuk sebuah akun bila server menolak dengan `account_not_confirmed`, `account_check_pending`, `account_check_failed`, atau `account_not_linked`.
+- Runner tidak mengambil follow untuk akun yang belum `confirmed`; like pertama adalah ujian konfirmasi. Bila server memberi post konfirmasi (`/accounts/confirm?post=1`), runner me-like post itu; setelah like dilaporkan, runner menunggu hasil cek server sampai `confirmed` atau `failed`.
+- Runner melewati slot akun untuk sementara bila server menolak dengan `account_check_pending`, `account_check_failed`, atau `account_not_linked`.
 - Order yang gagal dikerjakan dilepas dengan `/ignore` supaya tidak menahan akun. Order yang berhasil dilaporkan dengan `/report`.
 - Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
 - Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).

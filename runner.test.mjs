@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget } from './runner.mjs';
+import { parseTarget, canTakeFollow } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -42,6 +42,15 @@ test('hasil /report dibaca sesuai kontrak server', async () => {
   assert.equal(readReportResult({}).ok, false);
   assert.equal(readReportResult(null).ok, false);
   assert.equal(readReportResult({ results: [] }).ok, false);
+});
+
+test('follow hanya untuk akun yang sudah terkonfirmasi', () => {
+  assert.equal(canTakeFollow({ state: 'confirmed' }), true);
+  for (const state of ['none', 'waiting', 'checking', 'failed']) {
+    assert.equal(canTakeFollow({ state }), false, state);
+  }
+  assert.equal(canTakeFollow(null), false);
+  assert.equal(canTakeFollow(undefined), false);
 });
 
 test('backoff tumbuh eksponensial dan berhenti di batas', async () => {

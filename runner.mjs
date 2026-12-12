@@ -12,7 +12,7 @@
 // Key dibaca dari .env (PRSOCIAL_API_KEY), tidak pernah dicetak.
 
 import { chromium, request } from 'playwright-core';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -57,21 +57,43 @@ function log(msg) {
 }
 
 class ApiError extends Error {
-  constructor(code, message, retryAfter) {
+  constructor(code, message, retryAfter, data) {
     super(message);
     this.code = code;
     this.retryAfter = retryAfter;
+    this.data = data || null;
   }
 }
 
 // Panggilan ke dashboard Worker, bukan langsung api.pr.social: upstream memblokir
 // klien non-browser (Cloudflare error 1010). Cookie sesi login disimpan di apiCtx.
+function clearStaleProfileLock() {
+  try {
+    const lockPath = join(PROFILE_DIR, 'SingletonLock');
+    if (!existsSync(lockPath)) return;
+    // Chromium menulis SingletonLock sebagai symlink "hostname-pid", bukan file teks.
+    // readFileSync mengikuti symlink dan gagal, jadi baca target symlink-nya.
+    let target = '';
+    try { target = readlinkSync(lockPath); } catch { target = readFileSync(lockPath, 'utf8'); }
+    const pid = Number((target.split('-').pop() || '').trim());
+    let alive = false;
+    if (pid > 0) {
+      try { process.kill(pid, 0); alive = true; } catch { alive = false; }
+    }
+    if (!alive) {
+      for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+        try { rmSync(join(PROFILE_DIR, name), { force: true }); } catch { /* abaikan */ }
+      }
+    }
+  } catch { /* abaikan */ }
+}
 function makeApi(apiCtx) {
   return async function api(path, opts = {}) {
     const res = await apiCtx.fetch('/api/v1' + path, {
       method: opts.method || 'GET',
       headers: { 'Content-Type': 'application/json' },
       data: opts.body,
+      timeout: 30000,
     });
     const text = await res.text();
     let data;
@@ -80,7 +102,7 @@ function makeApi(apiCtx) {
     } catch {
       throw new ApiError('not_json', `Dashboard membalas bukan JSON (HTTP ${res.status()})`);
     }
-    if (data.error) throw new ApiError(data.error, data.message || data.error, data.retry_after);
+    if (data.error) throw new ApiError(data.error, data.message || data.error, data.retry_after, data);
     return data;
   };
 }
@@ -105,6 +127,88 @@ export function nextBackoff(attempt, baseMs, maxMs) {
 export function readReportResult(rep) {
   const row = (rep && Array.isArray(rep.results) ? rep.results[0] : null) || {};
   return { ok: !!row.ok, status: row.status || 'done', error: row.error || null };
+}
+
+// ---------- Konfirmasi Instagram ----------
+
+// Status konfirmasi satu akun. Server membalas accounts[]; ambil yang cocok.
+async function readConfirm(api, username) {
+  const d = await api(`/accounts/confirm?usernames=${encodeURIComponent(username)}`);
+  return (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase()) || null;
+}
+
+// Follow hanya untuk akun yang sudah terkonfirmasi. Like pertama adalah ujiannya.
+export function canTakeFollow(confirm) {
+  return !!confirm && confirm.state === 'confirmed';
+}
+
+// Server memeriksa like pertama beberapa menit setelah dilaporkan. Selama state
+// checking akun tidak diberi order lain, jadi tunggu sampai ada keputusan.
+async function waitConfirmSettled(api, username, tries = 20, delayMs = 30000) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      last = await readConfirm(api, username);
+    } catch (e) {
+      log(`Cek konfirmasi @${username} gagal: ${e.code || ''} ${e.message}`);
+    }
+    if (last && (last.state === 'confirmed' || last.state === 'failed')) return last;
+    if (i < tries - 1) await sleep(delayMs);
+  }
+  return last;
+}
+
+// Post konfirmasi yang sudah di-like proses ini, supaya putaran --watch
+// berikutnya tidak me-like post yang sama berulang kali.
+const likedConfirmPosts = new Set();
+
+// Kerjakan bagian konfirmasi yang tidak butuh order: tunggu pemeriksaan like
+// atau like post pemberian server. Kalau server tidak punya post, akun tetap
+// menunggu order like pertama sebagai ujian.
+async function settleConfirm({ api, browser, username }) {
+  let info = await readConfirm(api, username);
+  if (!info) return null;
+  // Saat tidak ada order like, dokumen PR.SOCIAL menyuruh meminta post
+  // konfirmasi dengan post=1. confirm_unavailable berarti server belum punya post.
+  if (info.state === 'none' || info.state === 'failed') {
+    try {
+      const d = await api(`/accounts/confirm?post=1&usernames=${encodeURIComponent(username)}`);
+      const row = (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase());
+      if (row) info = row;
+    } catch (e) {
+      if (e.code !== 'confirm_unavailable') {
+        log(`Minta post konfirmasi @${username} gagal: ${e.code || ''} ${e.message}`);
+      }
+    }
+  }
+  if (info.state === 'checking') {
+    const waitMs = (info.retry_after ? info.retry_after * 1000 : 60000) + 3000;
+    log(`@${username} sedang diperiksa server. Tunggu ${Math.round(waitMs / 1000)} dtk.`);
+    await sleep(waitMs);
+    info = await readConfirm(api, username);
+  }
+  if (info && info.state === 'waiting' && info.post_url && !likedConfirmPosts.has(info.post_url)) {
+    const target = parseTarget(info.post_url);
+    const until = info.until ? Date.parse(info.until) : null;
+    if (!target || target.type !== 'post') {
+      log(`Post konfirmasi @${username} tidak dikenali (${info.post_url}).`);
+    } else if (until !== null && until <= Date.now()) {
+      log(`Post konfirmasi @${username} sudah lewat batas waktu (${info.until}).`);
+    } else {
+      log(`@${username} dapat post konfirmasi: like ${info.post_url}${info.until ? ` sebelum ${info.until}` : ''}.`);
+      const page = await browser.open();
+      const r = await doLike(page, target.target);
+      await browser.close();
+      if (r.ok || r.already) likedConfirmPosts.add(info.post_url);
+      if (r.ok) {
+        log(`Like post konfirmasi @${username} terkirim.`);
+        info = (await waitConfirmSettled(api, username, 6, 30000)) || info;
+      } else {
+        log(`Like post konfirmasi @${username} ${r.already ? 'sudah ada' : 'gagal'}: ${r.note}.`);
+      }
+    }
+  }
+  return info;
 }
 
 // ---------- Aksi Instagram ----------
@@ -237,17 +341,23 @@ function makeBrowser(chromePath) {
   let ctx = null;
   let page = null;
 
-  async function open() {
-    if (ctx && page && !page.isClosed()) return page;
-    ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
-      executablePath: chromePath,
-      headless: HEADLESS,
-      viewport: { width: 1280, height: 900 },
-      args: ['--disable-blink-features=AutomationControlled', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage'],
-    });
-    page = ctx.pages()[0] || (await ctx.newPage());
-    return page;
-  }
+    async function open() {
+      if (ctx && page && !page.isClosed()) return page;
+      clearStaleProfileLock();
+      log('Membuka browser Instagram...');
+      ctx = await Promise.race([
+        chromium.launchPersistentContext(PROFILE_DIR, {
+          executablePath: chromePath,
+          headless: HEADLESS,
+          viewport: { width: 1280, height: 900 },
+          args: ['--disable-blink-features=AutomationControlled', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage'],
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('launch browser timeout 60 dtk')), 60000)),
+      ]);
+      page = ctx.pages()[0] || (await ctx.newPage());
+      log('Browser terbuka.');
+      return page;
+    }
 
   async function close() {
     const current = ctx;
@@ -293,15 +403,17 @@ async function main() {
   const browser = makeBrowser(chromePath);
 
   try {
-    const loginRes = await apiCtx.post('/login', { form: { key, next: '/' }, maxRedirects: 0 });
+    log('Login dashboard...');
+    const loginRes = await apiCtx.post('/login', { form: { key, next: '/' }, maxRedirects: 0, timeout: 30000 });
     if (loginRes.status() >= 400) {
       console.error(`Login dashboard gagal (HTTP ${loginRes.status()}). Periksa PRSOCIAL_API_KEY.`);
       process.exit(1);
     }
-    log('Login dashboard OK.');
-
+    log('Login dashboard OK. Mengambil layanan dan akun...');
     const services = (await api('/services')).services || [];
+    log(`Dapat ${services.length} layanan. Mengambil akun...`);
     const accounts = ((await api('/accounts?limit=500')).accounts || []).filter((a) => a.status === 'active');
+    log(`Dapat ${accounts.length} akun aktif.`);
 
     if (DRY_RUN) {
       log(`Dry run: login dashboard OK, ${services.length} layanan, ${accounts.length} akun aktif.`);
@@ -370,6 +482,35 @@ async function main() {
       return nextBackoff(n, BACKOFF_BASE_MS, BACKOFF_MAX_MS);
     };
 
+    // Setelah like dilaporkan, server memeriksa like itu sebelum akun boleh
+    // menerima follow. Tunggu keputusan supaya putaran berikutnya tidak salah.
+    async function noteLikeSettled(account, service) {
+      if (!account || service.action !== 'like' || canTakeFollow(account.confirm)) return;
+      const info = await waitConfirmSettled(api, account.username);
+      if (!info) return;
+      account.confirm = info;
+      if (info.state === 'confirmed') log(`@${account.username} terkonfirmasi: like pertama terlihat server. Follow sekarang terbuka.`);
+      else if (info.state === 'failed') log(`@${account.username} belum terkonfirmasi: like tidak terlihat. Ambil ujian berikutnya nanti.`);
+      else log(`@${account.username} masih ${info.state} setelah menunggu. Cek lagi nanti.`);
+    }
+
+    // Segarkan status konfirmasi sebelum setiap putaran. Like pertama adalah
+    // ujian, jadi follow tidak boleh diambil sebelum server bilang confirmed.
+    async function prepareAccount() {
+      for (const account of workable) {
+        const before = canTakeFollow(account.confirm);
+        try {
+          const info = await settleConfirm({ api, browser, username: account.username });
+          if (info) account.confirm = info;
+        } catch (e) {
+          log(`Cek konfirmasi @${account.username} gagal: ${e.code || ''} ${e.message}`);
+        }
+        if (!before && canTakeFollow(account.confirm)) {
+          log(`@${account.username} terkonfirmasi. Follow sekarang terbuka.`);
+        }
+      }
+    }
+
 
     // Mode batch (direkomendasikan dokumen): satu panggilan /getOrders mengambil
     // order untuk semua akun bebas sekaligus. Lebih sedikit request dan server
@@ -377,6 +518,10 @@ async function main() {
     async function runBatchPass() {
       for (const service of services) {
         if (done >= MAX_ORDERS) break;
+        if (service.action === 'follow' && workable.some((a) => !canTakeFollow(a.confirm))) {
+          log(`Follow butuh akun terkonfirmasi. Lewati layanan ${service.service_id}.`);
+          continue;
+        }
         const slot = `batch:${service.service_id}`;
         const waitLeft = (cooldownUntil.get(slot) || 0) - Date.now();
         if (waitLeft > 0) {
@@ -456,6 +601,7 @@ async function main() {
             if (!rr.ok) throw new ApiError(rr.error || 'report_rejected', rr.error || 'ditolak');
             log(`Order #${order.order_id} dilaporkan (${result.note}), status ${rr.status}.`);
             done++;
+            await noteLikeSettled(workable[0], service);
           } catch (e) {
             log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.order_id} dipegang.`);
           }
@@ -474,8 +620,8 @@ async function main() {
 
         for (const account of workable) {
           if (done >= MAX_ORDERS) break;
-          if (account.confirm && account.confirm.state === 'none' && service.action !== 'like') {
-            log(`@${account.username} belum terkonfirmasi. Lewati follow; kerjakan like dulu.`);
+          if (service.action === 'follow' && !canTakeFollow(account.confirm)) {
+            log(`@${account.username} belum terkonfirmasi (${account.confirm?.state || 'tanpa status'}). Lewati follow; kerjakan like dulu.`);
             continue;
           }
 
@@ -500,7 +646,21 @@ async function main() {
                 log(`Kosong untuk @${account.username} layanan ${service.service_id}. Diam ${Math.round(waitMs / 1000)} dtk (backoff).`);
                 break;
               }
-              if (['account_not_confirmed', 'account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
+              if (e.code === 'account_not_confirmed') {
+                // Like pertama adalah ujian. Follow tetap diblokir sampai server
+                // melihat like itu, tetapi like tidak boleh ikut diblokir.
+                const how = e.data && e.data.confirm ? e.data.confirm.how : 'like_task';
+                if (service.action === 'follow') {
+                  log(`@${account.username} belum terkonfirmasi (${how}). Follow dilewati; like pertama adalah ujian.`);
+                  cooldownUntil.set(slot, Date.now() + 30 * 60 * 1000);
+                } else {
+                  const waitMs = (e.retryAfter ? e.retryAfter * 1000 : 60000) + 3000;
+                  log(`Like untuk @${account.username} ditahan server (${how}). Diam ${Math.round(waitMs / 1000)} dtk.`);
+                  cooldownUntil.set(slot, Date.now() + waitMs);
+                }
+                break;
+              }
+              if (['account_check_pending', 'account_check_failed', 'account_not_linked'].includes(e.code)) {
                 log(`Akun @${account.username} diblokir server (${e.code}). Lewati slot ini 30 menit.`);
                 cooldownUntil.set(slot, Date.now() + 30 * 60 * 1000);
                 break;
@@ -604,6 +764,7 @@ async function main() {
               }
               log(`Order #${order.id} dilaporkan (${result.note}), status server: ${rep2.status}.`);
               done++;
+              await noteLikeSettled(account, service);
             } catch (e) {
               log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.id} tetap dipegang.`);
               // Order yang sudah tidak berlaku: tidak ada gunanya retry.
@@ -623,6 +784,7 @@ async function main() {
                     log(`Order #${order.id} dilaporkan pada percobaan ulang #${attempt}.`);
                     done++;
                     reported = true;
+                    await noteLikeSettled(account, service);
                   } catch (e2) {
                     log(`Percobaan ulang #${attempt} gagal: ${e2.code || ''} ${e2.message}`);
                   }
@@ -646,10 +808,12 @@ async function main() {
     const useBatch = process.env.PRSOCIAL_MODE === 'batch';
 
     if (!WATCH) {
+      await prepareAccount();
       await (useBatch ? runBatchPass() : runPass());
     } else {
       for (let cycle = 1; cycle <= WATCH_CYCLES; cycle++) {
         const before = done;
+        await prepareAccount();
         await (useBatch ? runBatchPass() : runPass());
         if (done > before) log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
         if (done >= MAX_ORDERS) break;
