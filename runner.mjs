@@ -164,7 +164,13 @@ async function doFollow(page, username) {
     return 'missing';
   });
 
-  const state = await readState();
+  // Polling singkat: halaman lambat sempat terbaca "missing" padahal tombol
+  // belum ter-render. Cek sekali 3 dtk dulu pernah menyebabkan order dilepas.
+  let state = await readState();
+  for (let i = 0; state === 'missing' && i < 5; i++) {
+    await sleep(2000);
+    state = await readState();
+  }
   if (state === 'already') return { ok: false, already: true, note: 'sudah follow sebelum order ini, tidak ada aksi' };
   if (state !== 'follow') return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)' };
 
@@ -176,9 +182,15 @@ async function doFollow(page, username) {
     return true;
   });
   if (!clicked) return { ok: false, note: 'klik Follow gagal' };
-  await sleep(2500);
-
-  return (await readState()) === 'already'
+  // Tombol perlu waktu berubah jadi Following/Requested. Polling sampai
+  // ~12 dtk supaya follow yang berhasil tidak terbaca gagal lalu dilepas,
+  // yang dulu menumpuk refusal sampai akun di-rest server.
+  let after = await readState();
+  for (let i = 0; after !== 'already' && i < 6; i++) {
+    await sleep(2000);
+    after = await readState();
+  }
+  return after === 'already'
     ? { ok: true, note: 'follow terkirim' }
     : { ok: false, note: 'status follow tidak berubah setelah klik' };
 }
@@ -187,11 +199,16 @@ async function doFollow(page, username) {
 async function doLike(page, shortcode) {
   await page.goto(`https://www.instagram.com/p/${shortcode}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(3000);
-  const state = await page.evaluate(() => {
+  const readLikeState = () => page.evaluate(() => {
     const btn = document.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]');
     if (!btn) return 'missing';
     return btn.getAttribute('aria-label') === 'Unlike' ? 'already' : 'like';
   });
+  let state = await readLikeState();
+  for (let i = 0; state === 'missing' && i < 5; i++) {
+    await sleep(2000);
+    state = await readLikeState();
+  }
   if (state === 'already') return { ok: false, already: true, note: 'sudah like sebelum order ini, tidak ada aksi' };
   if (state !== 'like') return { ok: false, note: 'tombol Like tidak ditemukan' };
 
@@ -203,9 +220,12 @@ async function doLike(page, shortcode) {
     return true;
   });
   if (!clicked) return { ok: false, note: 'klik Like gagal' };
-  await sleep(2500);
-
-  const liked = await page.evaluate(() => !!document.querySelector('svg[aria-label="Unlike"]'));
+  // Ikon bisa berubah ke Unlike agak lambat; polling sampai ~12 dtk.
+  let liked = false;
+  for (let i = 0; i < 6 && !liked; i++) {
+    await sleep(2000);
+    liked = await page.evaluate(() => !!document.querySelector('svg[aria-label="Unlike"]'));
+  }
   return liked ? { ok: true, note: 'like terkirim' } : { ok: false, note: 'status like tidak berubah' };
 }
 
