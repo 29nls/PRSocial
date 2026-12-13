@@ -20,6 +20,19 @@ test('domain lain dan URL rusak ditolak', () => {
   assert.equal(parseTarget('https://www.instagram.com/'), null);
 });
 
+test('post tanpa shortcode dan segmen khusus Instagram ditolak', () => {
+  // Dulu /p/ menghasilkan {type:'post', target:undefined} sehingga doLike
+  // membuka /p/undefined/.
+  assert.equal(parseTarget('https://www.instagram.com/p/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/reel/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/tv/'), null);
+  // Segmen khusus bukan username profil.
+  assert.equal(parseTarget('https://www.instagram.com/explore/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/accounts/login/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/stories/hujansegerareda/123456/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/reels/'), null);
+});
+
 test('aksi harus cocok dengan tipe target', async () => {
   const { actionFitsTarget } = await import('./runner.mjs');
   assert.equal(actionFitsTarget('follow', { type: 'profile', target: 'x' }), null);

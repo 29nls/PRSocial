@@ -60,6 +60,9 @@ function esc(value: string): string {
 
 function safeNext(value: string | null): string {
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/';
+  if (/[\u0000-\u0020\u007f]/.test(value)) return '/';
+  const path = value.split('?')[0].toLowerCase();
+  if (path === '/login' || path === '/login/' || path === '/logout' || path === '/logout/') return '/';
   return value;
 }
 
@@ -141,7 +144,7 @@ const server = Bun.serve({
       if (!API_KEY) {
         return new Response(loginPage('Server belum dikonfigurasi: PRSOCIAL_API_KEY belum diatur di .env.', '/'), {
           status: 500,
-          headers: { 'Cache-Control': 'no-store' },
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
         });
       }
       let submitted = '';
@@ -157,7 +160,7 @@ const server = Bun.serve({
       if (!submitted || !constantTimeEqual(submittedHash, expectedHash)) {
         return new Response(loginPage('API key tidak valid.', next), {
           status: 401,
-          headers: { 'Cache-Control': 'no-store' },
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' },
         });
       }
       const secure = url.protocol === 'https:' ? '; Secure' : '';
@@ -189,17 +192,22 @@ const server = Bun.serve({
       if (!authed) {
         return json({ error: 'unauthorized', message: 'Login diperlukan. Buka /login untuk masuk dengan API key.' }, 401);
       }
-      const upstreamUrl = new URL(UPSTREAM + url.pathname.replace('/api/v1', ''));
+      const upstreamUrl = new URL(UPSTREAM + url.pathname.slice('/api/v1'.length));
       for (const [k, v] of url.searchParams) {
         if (k !== 'api_token') upstreamUrl.searchParams.set(k, v);
       }
       upstreamUrl.searchParams.set('api_token', API_KEY);
 
-      const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' } };
-      if (req.method !== 'GET') init.body = await req.text();
-      const res = await fetch(upstreamUrl, init);
+      const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000) };
+      if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await req.text();
+      let res: Response;
+      try {
+        res = await fetch(upstreamUrl, init);
+      } catch {
+        return json({ error: 'upstream_unreachable', message: 'Server PR.SOCIAL tidak dapat dihubungi. Coba lagi.' }, 502);
+      }
       const text = await res.text();
-      return new Response(text, { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      return new Response(text, { status: res.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
 
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -207,7 +215,7 @@ const server = Bun.serve({
         return new Response(null, { status: 302, headers: { Location: '/login?next=%2F' } });
       }
       const file = Bun.file('./public/index.html');
-      return new Response(file, { headers: { 'Content-Type': 'text/html' } });
+      return new Response(file, { headers: { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' } });
     }
 
     return new Response('Not found', { status: 404 });

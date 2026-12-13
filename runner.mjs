@@ -76,11 +76,14 @@ function clearStaleProfileLock() {
     let target = '';
     try { target = readlinkSync(lockPath); } catch { target = readFileSync(lockPath, 'utf8'); }
     const pid = Number((target.split('-').pop() || '').trim());
-    let alive = false;
+    // Hanya hapus bila pid terbukti mati (ESRCH). EPERM berarti prosesnya
+    // hidup (milik user lain), dan pid tak terbaca berarti format kunci tak
+    // dikenal: keduanya bisa jadi kunci Chromium yang sedang berjalan.
+    let stale = false;
     if (pid > 0) {
-      try { process.kill(pid, 0); alive = true; } catch { alive = false; }
+      try { process.kill(pid, 0); } catch (e) { stale = e.code === 'ESRCH'; }
     }
-    if (!alive) {
+    if (stale) {
       for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
         try { rmSync(join(PROFILE_DIR, name), { force: true }); } catch { /* abaikan */ }
       }
@@ -197,8 +200,12 @@ async function settleConfirm({ api, browser, username }) {
     } else {
       log(`@${username} dapat post konfirmasi: like ${info.post_url}${info.until ? ` sebelum ${info.until}` : ''}.`);
       const page = await browser.open();
-      const r = await doLike(page, target.target);
-      await browser.close();
+      let r;
+      try {
+        r = await doLike(page, target.target);
+      } finally {
+        await browser.close();
+      }
       if (r.ok || r.already) likedConfirmPosts.add(info.post_url);
       if (r.ok) {
         log(`Like post konfirmasi @${username} terkirim.`);
@@ -226,8 +233,13 @@ export function parseTarget(url) {
   const parts = u.pathname.split('/').filter(Boolean);
   if (!parts.length) return null;
   if (parts[0] === 'p' || parts[0] === 'reel' || parts[0] === 'tv') {
-    return { type: 'post', target: parts[1] };
+    // /p/ tanpa shortcode bukan post: tanpa ini target jadi undefined dan
+    // doLike membuka /p/undefined/.
+    return parts[1] ? { type: 'post', target: parts[1] } : null;
   }
+  // Segmen khusus Instagram bukan username (daftar sama seperti di
+  // loggedInUsername, ditambah stories).
+  if (['explore', 'reels', 'popular', 'direct', 'accounts', 'stories'].includes(parts[0])) return null;
   return { type: 'profile', target: parts[0] };
 }
 
@@ -240,7 +252,7 @@ async function loggedInUsername(page) {
   return page.evaluate(() => {
     const link = [...document.querySelectorAll('a[href^="/"]')]
       .map((a) => a.getAttribute('href'))
-      .find((h) => h && h.split('/').filter(Boolean).length === 1 && !['reels', 'explore', 'popular', 'direct', 'accounts'].includes(h.split('/').filter(Boolean)[0]));
+      .find((h) => h && h.split('/').filter(Boolean).length === 1 && !['reels', 'explore', 'popular', 'direct', 'accounts', 'stories'].includes(h.split('/').filter(Boolean)[0]));
     return link ? link.split('/').filter(Boolean)[0] : null;
   });
 }
@@ -341,23 +353,39 @@ function makeBrowser(chromePath) {
   let ctx = null;
   let page = null;
 
-    async function open() {
-      if (ctx && page && !page.isClosed()) return page;
-      clearStaleProfileLock();
-      log('Membuka browser Instagram...');
+  async function open() {
+    if (ctx && page && !page.isClosed()) return page;
+    // Halaman konteks lama sudah tertutup (crash): tutup konteksnya dulu.
+    // Tanpa ini referensinya tertimpa, proses Chromium lama bocor sambil
+    // memegang kunci profil, dan peluncuran baru bisa gagal karenanya.
+    await close();
+    clearStaleProfileLock();
+    log('Membuka browser Instagram...');
+    let timer = null;
+    let expired = false;
+    const launch = chromium.launchPersistentContext(PROFILE_DIR, {
+      executablePath: chromePath,
+      headless: HEADLESS,
+      viewport: { width: 1280, height: 900 },
+      args: ['--disable-blink-features=AutomationControlled', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage'],
+    });
+    // Peluncuran yang selesai setelah timeout ditutup segera, supaya tidak
+    // bocor sambil memegang kunci profil. Timer dibersihkan di finally:
+    // tanpa itu timer 60 dtk yang sudah kalah balapan menahan proses tetap
+    // hidup sampai 60 dtk setelah browser terakhir dibuka.
+    launch.then((c) => { if (expired) c.close().catch(() => {}); }, () => {});
+    try {
       ctx = await Promise.race([
-        chromium.launchPersistentContext(PROFILE_DIR, {
-          executablePath: chromePath,
-          headless: HEADLESS,
-          viewport: { width: 1280, height: 900 },
-          args: ['--disable-blink-features=AutomationControlled', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage'],
-        }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('launch browser timeout 60 dtk')), 60000)),
+        launch,
+        new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(new Error('launch browser timeout 60 dtk')); }, 60000); }),
       ]);
-      page = ctx.pages()[0] || (await ctx.newPage());
-      log('Browser terbuka.');
-      return page;
+    } finally {
+      clearTimeout(timer);
     }
+    page = ctx.pages()[0] || (await ctx.newPage());
+    log('Browser terbuka.');
+    return page;
+  }
 
   async function close() {
     const current = ctx;
@@ -391,7 +419,12 @@ async function main() {
       args: ['--disable-blink-features=AutomationControlled'],
     });
     const page = context.pages()[0] || (await context.newPage());
-    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded' });
+    try {
+      await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded' });
+    } catch (e) {
+      await context.close().catch(() => {});
+      throw e;
+    }
     console.log('Jendela terbuka. Login Instagram, selesaikan verifikasi bila muncul, lalu tutup jendela browser.');
     await new Promise((resolve) => context.on('close', resolve));
     return;
@@ -550,8 +583,17 @@ async function main() {
         missStreak.delete(slot);
         log(`Batch dapat ${issued.length} order.`);
 
-        for (const order of issued) {
-          if (done >= MAX_ORDERS) break;
+        for (let oi = 0; oi < issued.length; oi++) {
+          const order = issued[oi];
+          if (done >= MAX_ORDERS) {
+            // Batch sudah diambil sekaligus: lepas sisa order yang belum
+            // dikerjakan, jangan biarkan tertahan sampai TTL server.
+            for (const rest of issued.slice(oi)) {
+              await api(`/ignore?order_id=${rest.order_id}&account_identity=${encodeURIComponent(rest.account)}`).catch(() => {});
+              skipped++;
+            }
+            break;
+          }
           // Hanya kerjakan order untuk akun yang benar-benar login di browser ini.
           if (order.account.toLowerCase() !== sessionUser.toLowerCase()) {
             log(`Order #${order.order_id} untuk @${order.account}, bukan @${sessionUser}. Lepas.`);
@@ -604,6 +646,38 @@ async function main() {
             await noteLikeSettled(workable[0], service);
           } catch (e) {
             log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.order_id} dipegang.`);
+            // Sama seperti mode single: order yang sudah dikerjakan jangan
+            // ditinggal hanya karena satu laporan gagal sesaat. Ulangi
+            // dengan backoff; kode permanen langsung selesai tanpa retry.
+            if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e.code)) {
+              skipped++;
+            } else {
+              let reported = false;
+              let dead = false;
+              for (let attempt = 1; attempt <= 3 && !reported && !dead; attempt++) {
+                const backoff = Math.min(15000 * attempt, 45000);
+                log(`Coba lapor ulang #${attempt}/3 untuk order #${order.order_id} dalam ${Math.round(backoff / 1000)} dtk.`);
+                await sleep(backoff);
+                try {
+                  const rep = await api('/report', { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.order_id, account: order.account }] }) });
+                  const rr = readReportResult(rep);
+                  if (!rr.ok) throw new ApiError(rr.error || 'report_rejected', rr.error || 'ditolak');
+                  log(`Order #${order.order_id} dilaporkan pada percobaan ulang #${attempt}.`);
+                  done++;
+                  reported = true;
+                  await noteLikeSettled(workable[0], service);
+                } catch (e2) {
+                  log(`Percobaan ulang #${attempt} gagal: ${e2.code || ''} ${e2.message}`);
+                  if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e2.code)) {
+                    dead = true;
+                    skipped++;
+                  }
+                }
+              }
+              if (!reported && !dead) {
+                log(`Order #${order.order_id} belum terlapor setelah 3 percobaan. Biarkan dipegang; cek dashboard.`);
+              }
+            }
           }
 
           const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);

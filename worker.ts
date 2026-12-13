@@ -62,9 +62,13 @@ function esc(value: string): string {
   return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 }
 
-// Hanya path lokal yang aman dipakai sebagai tujuan setelah login.
+// Hanya path lokal yang aman dipakai sebagai tujuan setelah login. Tolak
+// /login dan /logout agar tidak terjadi redirect loop setelah sesi dibuat.
 function safeNext(value: string | null): string {
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/';
+  if (/[\u0000-\u0020\u007f]/.test(value)) return '/';
+  const path = value.split('?')[0].toLowerCase();
+  if (path === '/login' || path === '/login/' || path === '/logout' || path === '/logout/') return '/';
   return value;
 }
 
@@ -150,7 +154,7 @@ export default {
       if (!apiKey) {
         return new Response(loginPage('Server belum dikonfigurasi: secret PRSOCIAL_API_KEY belum diatur di Worker.', '/'), {
           status: 500,
-          headers: { 'Cache-Control': 'no-store' },
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
         });
       }
       if (env.LOGIN_LIMIT) {
@@ -159,7 +163,7 @@ export default {
         if (!success) {
           return new Response(loginPage('Terlalu banyak percobaan masuk. Coba lagi nanti.', '/'), {
             status: 429,
-            headers: { 'Cache-Control': 'no-store' },
+            headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' },
           });
         }
       }
@@ -176,7 +180,7 @@ export default {
       if (!submitted || !constantTimeEqual(submittedHash, expectedHash)) {
         return new Response(loginPage('API key tidak valid.', next), {
           status: 401,
-          headers: { 'Cache-Control': 'no-store' },
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' },
         });
       }
       return new Response(null, {
@@ -215,18 +219,26 @@ export default {
       }
       upstreamUrl.searchParams.set('api_token', apiKey);
 
-      const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' } };
-      if (req.method !== 'GET') init.body = await req.text();
-      const res = await fetch(upstreamUrl, init);
+      const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000) };
+      if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await req.text();
+      let res: Response;
+      try {
+        res = await fetch(upstreamUrl, init);
+      } catch {
+        return json({ error: 'upstream_unreachable', message: 'Server PR.SOCIAL tidak dapat dihubungi. Coba lagi.' }, 502);
+      }
       const text = await res.text();
-      return new Response(text, { status: res.status, headers: { 'Content-Type': 'application/json' } });
+      return new Response(text, { status: res.status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
 
     if (url.pathname === '/' || url.pathname === '/index.html') {
       if (!authed) {
         return new Response(null, { status: 302, headers: { Location: '/login?next=%2F' } });
       }
-      return env.ASSETS.fetch(req);
+      const asset = await env.ASSETS.fetch(req);
+      const headers = new Headers(asset.headers);
+      headers.set('Cache-Control', 'no-store');
+      return new Response(asset.body, { status: asset.status, headers });
     }
 
     return new Response('Not found', { status: 404 });
