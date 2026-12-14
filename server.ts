@@ -1,14 +1,45 @@
-// Proxy server lokal (Bun): front-end calls /api/* -> forwarded to https://api.pr.social/api/v1/*
+// Proxy server lokal (Node): front-end calls /api/* -> forwarded to https://api.pr.social/api/v1/*
 // API key disimpan di environment variable PRSOCIAL_API_KEY (file .env, jangan di-commit).
 // Token ditambahkan di server ini, jadi browser tidak pernah melihat key.
 // Login memakai key yang sama seperti di worker.ts: POST /login menukar key dengan cookie
 // sesi HttpOnly bertanda tangan HMAC, berlaku 24 jam. Server lokal hanya bind 127.0.0.1,
 // jadi rate limit login hanya dipasang di Worker, bukan di sini.
+import { createServer } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
+
+function loadEnv(): void {
+  try {
+    if (typeof process.loadEnvFile === 'function') {
+      process.loadEnvFile();
+      return;
+    }
+    throw new Error('process.loadEnvFile tidak tersedia');
+  } catch {
+    try {
+      const text = readFileSync('./.env', 'utf8');
+      for (const line of text.split(/\r?\n/)) {
+        const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+        if (!match || process.env[match[1]] !== undefined) continue;
+        let value = match[2].trim();
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+          value = value.slice(1, -1);
+        }
+        process.env[match[1]] = value;
+      }
+    } catch {}
+  }
+}
+
+loadEnv();
+
 const UPSTREAM = 'https://api.pr.social/api/v1';
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const API_KEY = process.env.PRSOCIAL_API_KEY;
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 const COOKIE_NAME = 'prs_session';
+const MAX_PROXY_BODY_BYTES = 1048576;
 
 const encoder = new TextEncoder();
 
@@ -119,10 +150,7 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-const server = Bun.serve({
-  hostname: '127.0.0.1',
-  port: PORT,
-  async fetch(req) {
+async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
 
     if (url.pathname === '/login' && req.method === 'GET') {
@@ -198,8 +226,19 @@ const server = Bun.serve({
       }
       upstreamUrl.searchParams.set('api_token', API_KEY);
 
+      const declaredLength = Number(req.headers.get('Content-Length') || 0);
+      if (declaredLength > MAX_PROXY_BODY_BYTES) {
+        return json({ error: 'payload_too_large', message: 'Body permintaan melebihi batas 1 MiB.' }, 413);
+      }
+
       const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000) };
-      if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await req.text();
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const bodyBytes = await req.arrayBuffer();
+        if (bodyBytes.byteLength > MAX_PROXY_BODY_BYTES) {
+          return json({ error: 'payload_too_large', message: 'Body permintaan melebihi batas 1 MiB.' }, 413);
+        }
+        init.body = new TextDecoder().decode(bodyBytes);
+      }
       let res: Response;
       try {
         res = await fetch(upstreamUrl, init);
@@ -214,13 +253,50 @@ const server = Bun.serve({
       if (!authed) {
         return new Response(null, { status: 302, headers: { Location: '/login?next=%2F' } });
       }
-      const file = Bun.file('./public/index.html');
+      const file = readFileSync('./public/index.html');
       return new Response(file, { headers: { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' } });
     }
 
     return new Response('Not found', { status: 404 });
-  },
+}
+
+function toFetchRequest(req: IncomingMessage): Request {
+  const host = req.headers.host || `127.0.0.1:${PORT}`;
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(name, item);
+    } else if (value !== undefined) {
+      headers.set(name, value);
+    }
+  }
+  const method = req.method || 'GET';
+  const init: RequestInit = { method, headers };
+  if (method !== 'GET' && method !== 'HEAD') {
+    init.body = Readable.toWeb(req) as BodyInit;
+    (init as RequestInit & { duplex?: string }).duplex = 'half';
+  }
+  return new Request(`http://${host}${req.url || '/'}`, init);
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const response = await handleRequest(toFetchRequest(req));
+    res.statusCode = response.status;
+    response.headers.forEach((value, name) => res.setHeader(name, value));
+    const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
+    if (cookies.length > 0) res.setHeader('Set-Cookie', cookies);
+    res.end(Buffer.from(await response.arrayBuffer()));
+  } catch {
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+    }
+    res.end(JSON.stringify({ error: 'internal_error', message: 'Terjadi kesalahan internal pada server.' }));
+  }
 });
 
-console.log(`PR.SOCIAL dashboard running at http://127.0.0.1:${PORT}`);
-if (!API_KEY) console.log('WARNING: PRSOCIAL_API_KEY belum diatur, login dan panggilan API akan gagal.');
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`PR.SOCIAL dashboard running at http://127.0.0.1:${PORT}`);
+  if (!API_KEY) console.log('WARNING: PRSOCIAL_API_KEY belum diatur, login dan panggilan API akan gagal.');
+});

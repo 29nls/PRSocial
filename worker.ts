@@ -6,6 +6,7 @@
 const UPSTREAM = 'https://api.pr.social/api/v1';
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 const COOKIE_NAME = 'prs_session';
+const MAX_PROXY_BODY_BYTES = 1048576;
 
 interface Env {
   PRSOCIAL_API_KEY?: string;
@@ -219,8 +220,19 @@ export default {
       }
       upstreamUrl.searchParams.set('api_token', apiKey);
 
+      const declaredLength = Number(req.headers.get('Content-Length') || 0);
+      if (declaredLength > MAX_PROXY_BODY_BYTES) {
+        return json({ error: 'payload_too_large', message: 'Body permintaan melebihi batas 1 MiB.' }, 413);
+      }
+
       const init: RequestInit = { method: req.method, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(20000) };
-      if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await req.text();
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const bodyBytes = await req.arrayBuffer();
+        if (bodyBytes.byteLength > MAX_PROXY_BODY_BYTES) {
+          return json({ error: 'payload_too_large', message: 'Body permintaan melebihi batas 1 MiB.' }, 413);
+        }
+        init.body = new TextDecoder().decode(bodyBytes);
+      }
       let res: Response;
       try {
         res = await fetch(upstreamUrl, init);

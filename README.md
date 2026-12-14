@@ -15,7 +15,7 @@ Mode lokal berjalan hanya di komputer Anda sendiri. Ada juga versi produksi di C
 
 ### Syarat
 
-- [Bun](https://bun.sh/) sudah terpasang.
+- [Node.js](https://nodejs.org/) sudah terpasang.
 - API key PR.SOCIAL Worker API. Key dimulai dengan `prsa_`.
 - Akun Instagram yang sudah dikaitkan, atau Anda kaitkan dari dashboard.
 
@@ -46,16 +46,16 @@ Bagian topic ini hanya contoh. Isi key asli hanya di file `.env` lokal Anda.
 ### 2. Jalankan server
 
 ```bash
-bun run start
+npm start
 ```
 
 atau:
 
 ```bash
-bun run dev
+npm run dev
 ```
 
-Keduanya menjalankan perintah yang sama: `bun run server.ts`.
+Keduanya menjalankan perintah yang sama: `node server.ts`.
 
 ### 3. Buka dashboard
 
@@ -72,10 +72,10 @@ Hentikan server dengan `Ctrl+C` di terminal.
 | File | Guna |
 |---|---|
 | `public/index.html` | Halaman dashboard. Semua tombol, logika order, mode otomatis, timer, catatan penghasilan lokal, dan notifikasi browser ada di sini. Browser meminta data lewat proxy. Browser tidak pernah melihat API key. |
-| `server.ts` | Server proxy lokal untuk jalan dengan Bun. Server meneruskan permintaan browser ke `https://api.pr.social/api/v1`. Server menambahkan API key dari environment variable. Server hanya berjalan di `127.0.0.1:3000`. |
+| `server.ts` | Server proxy lokal untuk jalan dengan Node.js. Server meneruskan permintaan browser ke `https://api.pr.social/api/v1`. Server menambahkan API key dari environment variable. Server hanya berjalan di `127.0.0.1:3000`. |
 | `worker.ts` | Worker Cloudflare untuk produksi. Isinya proxy yang sama dengan `server.ts`: meneruskan `/api/v1/*` ke PR.SOCIAL Worker API dan menambahkan key dari secret Worker. |
 | `wrangler.jsonc` | Konfigurasi deploy Cloudflare: nama Worker `prsocial-dashboard`, folder aset `public/`, dan secret wajib `PRSOCIAL_API_KEY`. |
-| `package.json` | Nama proyek dan perintah jalan: `bun run start` untuk lokal, `npm run dev:worker` untuk Worker lokal, `npm run deploy` untuk produksi, dan `npm run runner` untuk runner otomatis. |
+| `package.json` | Nama proyek dan perintah jalan: `npm start` untuk lokal, `npm run dev:worker` untuk Worker lokal, `npm run deploy` untuk produksi, dan `npm run runner` untuk runner otomatis. |
 | `runner.mjs` | Runner lokal Playwright: ambil order, lakukan follow/like di Instagram lewat browser yang sudah login, lalu lapor ke dashboard. Lihat bagian Runner otomatis. |
 | `runner.test.mjs` | Self-check kecil untuk pembacaan URL target. Jalankan `node --test runner.test.mjs`. |
 | `.env` | Key asli Anda. File ini hanya untuk komputer Anda. Jangan bagikan dan jangan commit. |

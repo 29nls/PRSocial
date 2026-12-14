@@ -315,11 +315,32 @@
   var confirmed = false;
   try { confirmed = !!localStorage.getItem(KEY); } catch (e) {}
   // Selama gate terbuka, konten di belakangnya tidak boleh menerima fokus
-  // keyboard atau klik. inert didukung browser modern; yang lama mengabaikannya.
+  // keyboard atau klik. inert didukung browser modern; browser lama memakai
+  // fallback tabindex=-1 dan aria-hidden sementara pada elemen fokus.
   var pageHeader = document.querySelector('header.topbar');
   var pageWrap = document.querySelector('.wrap');
+  var inertSupported = 'inert' in document.createElement('div');
+  var gateFocusSaved = [];
   function gateInert(on) {
     [pageHeader, pageWrap].forEach(function (el) { if (el) el.inert = on; });
+    if (inertSupported) return;
+    if (on) {
+      gateFocusSaved = [];
+      [pageHeader, pageWrap].forEach(function (el) {
+        if (!el) return;
+        el.querySelectorAll('a[href], button, input, select, textarea, [tabindex]').forEach(function (f) {
+          gateFocusSaved.push({ el: f, tabindex: f.getAttribute('tabindex'), ariaHidden: f.getAttribute('aria-hidden') });
+          f.setAttribute('tabindex', '-1');
+          f.setAttribute('aria-hidden', 'true');
+        });
+      });
+    } else {
+      gateFocusSaved.forEach(function (s) {
+        if (s.tabindex === null) s.el.removeAttribute('tabindex'); else s.el.setAttribute('tabindex', s.tabindex);
+        if (s.ariaHidden === null) s.el.removeAttribute('aria-hidden'); else s.el.setAttribute('aria-hidden', s.ariaHidden);
+      });
+      gateFocusSaved = [];
+    }
   }
   if (confirmed) {
     gate.classList.add('hiddenGate');
@@ -643,7 +664,7 @@ async function loadAccounts() {
             '<td>' + esc(a.tasks_completed || 0) + '</td>' +
             '<td><button class="btn gray sm" type="button" data-unlink="' + esc(a.username) + '" data-platform="' + esc(a.platform) + '">Lepas</button></td></tr>';
         }).join('') + '</tbody></table>';
-      box.querySelectorAll('[data-unlink]').forEach(b => b.addEventListener('click', () => unlinkAccount(b.dataset.platform, b.dataset.unlink)));
+      box.querySelectorAll('[data-unlink]').forEach(b => b.addEventListener('click', () => unlinkAccount(b.dataset.platform, b.dataset.unlink, b)));
     }
     const sel = document.getElementById('selAccount');
     const prev = sel.value;
@@ -678,15 +699,21 @@ async function linkAccounts() {
   finally { btn.disabled = false; btn.textContent = 'Link akun'; }
 }
 
-async function unlinkAccount(platform, username) {
-  if (!confirm('Lepas akun ' + username + ' dari key ini?')) return;
+const unlinkBusy = new Set();
+async function unlinkAccount(platform, username, btn) {
+  const key = platform + '|' + username;
+  if (unlinkBusy.has(key)) return;
+  unlinkBusy.add(key);
+  if (btn) btn.disabled = true;
   try {
+    if (!confirm('Lepas akun ' + username + ' dari key ini?')) return;
     const d = await api('/accounts/unlink', { method: 'POST', body: JSON.stringify({ platform, usernames: [username] }) });
     if (d.checking && d.checking.length) { toast('Akun sedang dicek, coba lagi beberapa menit.', ''); return; }
     if (d.return_needed && d.return_needed.length) { toast('Akun sudah hilang. Kembalikan dulu di developer area (Dashboard → Return).', 'err'); return; }
     toast('Terlepas: ' + (d.unlinked || 0), 'ok');
     await loadAccounts();
   } catch (e) { toast(e.message, 'err'); }
+  finally { unlinkBusy.delete(key); if (btn) btn.disabled = false; }
 }
 
 // ---------- Orders ----------
@@ -704,17 +731,19 @@ function renderAssignments() {
   box.innerHTML = '<table><thead><tr><th>Order</th><th>Layanan</th><th>Akun</th><th>Target</th><th>Sisa waktu</th><th>Reward</th><th></th></tr></thead><tbody>' +
     assignments.map(a => {
       const left = Math.max(0, Math.floor((a.deadline - Date.now()) / 1000));
+      const isAuto = !!(autoCurrent && a.order_id === autoCurrent.order_id && a.account === autoCurrent.account);
+      const autoDis = isAuto ? ' disabled title="Sedang ditangani mode otomatis. Gunakan tombol mode otomatis."' : '';
       return '<tr><td>#' + esc(a.order_id) + '</td><td>' + esc(a.serviceName || '') + '</td><td>@' + esc(a.account) + '</td>' +
         '<td class="url">' + orderLink(a.url) + '</td>' +
         '<td><span class="timer' + (left < 60 ? ' low' : '') + '" data-deadline="' + esc(a.deadline) + '">' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '</span></td>' +
         '<td>' + fmtUSD(a.reward) + '</td>' +
         '<td><div class="row">' +
-          '<button class="btn green sm" type="button" data-confirm-order="' + esc(a.order_id) + '" data-confirm-account="' + esc(a.account) + '">Selesai ✓</button>' +
-          '<button class="btn gray sm" type="button" data-ignore-order="' + esc(a.order_id) + '" data-ignore-account="' + esc(a.account) + '">Lepas</button>' +
+          '<button class="btn green sm" type="button" data-confirm-order="' + esc(a.order_id) + '" data-confirm-account="' + esc(a.account) + '"' + autoDis + '>Selesai ✓</button>' +
+          '<button class="btn gray sm" type="button" data-ignore-order="' + esc(a.order_id) + '" data-ignore-account="' + esc(a.account) + '"' + autoDis + '>Lepas</button>' +
         '</div></td></tr>';
     }).join('') + '</tbody></table>';
-  box.querySelectorAll('[data-confirm-order]').forEach(b => b.addEventListener('click', () => confirmAssignment(+b.dataset.confirmOrder, b.dataset.confirmAccount)));
-  box.querySelectorAll('[data-ignore-order]').forEach(b => b.addEventListener('click', () => ignoreAssignment(+b.dataset.ignoreOrder, b.dataset.ignoreAccount)));
+  box.querySelectorAll('[data-confirm-order]').forEach(b => b.addEventListener('click', () => confirmAssignment(+b.dataset.confirmOrder, b.dataset.confirmAccount, b)));
+  box.querySelectorAll('[data-ignore-order]').forEach(b => b.addEventListener('click', () => ignoreAssignment(+b.dataset.ignoreOrder, b.dataset.ignoreAccount, b)));
 }
 
 async function getOrderSingle() {
@@ -968,6 +997,7 @@ function autoStop(reason) {
   autoFull = false;
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   autoStatus('Mati');
+  renderAssignments();
   autoButtons();
   clearAutoState();
   if (reason) autoLog(reason);
@@ -1043,6 +1073,7 @@ async function autoTakeNext() {
     addAssignment(r.id, r.url, account, service ? service.name : '', reward, 'single');
     if (!autoOn) { autoLog('Mode otomatis dihentikan saat order #' + r.id + ' sedang diambil. Order tetap tampil di tabel assignment; kerjakan manual atau lepaskan.'); return; }
     autoCurrent = assignments.find(x => x.order_id === r.id && x.account === account) || null;
+    renderAssignments();
     autoStats.taken++;
     autoCooldownUntil = 0;
     autoStatus('Menunggu kamu kerjakan');
@@ -1089,6 +1120,7 @@ async function autoReportCurrent(source) {
   let ok = false;
   let failCode = null;
   let failMsg = '';
+  let pendingWatchConfirm = false;
   try {
     if (a.mode === 'batch') {
       ok = await settleViaReport(a);
@@ -1099,7 +1131,7 @@ async function autoReportCurrent(source) {
         recordEarning(a.account, d.status === 'on_check' ? a.reward : (d.reward != null ? d.reward : a.reward), a.order_id);
         removeAssignment(a);
         await loadAccounts();
-        if (d.status === 'on_check') watchConfirm(a.account);
+        if (d.status === 'on_check') pendingWatchConfirm = true;
         ok = true;
       } catch (e) {
         failCode = e.code || null;
@@ -1117,6 +1149,7 @@ async function autoReportCurrent(source) {
   autoBusy = false;
   autoReportCancelled = false;
   if (!autoOn) { autoButtons(); return; }
+  if (pendingWatchConfirm) watchConfirm(a.account);
   if (ok) {
     autoStats.reported++;
     autoLog('Order #' + a.order_id + ' dilaporkan ke server.');
@@ -1154,7 +1187,12 @@ function autoStart() {
   autoStatus('Siap');
   autoLog('Mode otomatis dimulai untuk @' + account + (autoFull ? '. Mode PENUH: sesudah order diambil, dashboard lapor sendiri setelah ' + autoFullWaitSec + ' detik. Kerjakan tiap order di Instagram dalam waktu itu.' : '. Saya ambil order sekarang.'));
   autoButtons();
-  autoTakeNext();
+  if (autoBusy) {
+    autoLog('Mode otomatis dimulai, tetapi request sebelumnya masih berjalan. Percobaan ambil order dijadwalkan sebentar lagi.');
+    autoSchedule(1500, autoTakeNext);
+  } else {
+    autoTakeNext();
+  }
 }
 
 function autoResume() {
@@ -1178,6 +1216,7 @@ function autoResume() {
     const current = assignments.find(a => a.order_id === saved.current.order_id && a.account === saved.current.account);
     if (!current) { autoStop('Mode otomatis gagal dipulihkan: order #' + saved.current.order_id + ' untuk @' + saved.current.account + ' tidak ditemukan di assignment. Mode otomatis berhenti.'); return false; }
     autoCurrent = current;
+    renderAssignments();
     autoStatus('Menunggu kamu kerjakan');
     autoButtons();
     if (autoFull && autoReportCancelled) {
@@ -1284,40 +1323,52 @@ async function settleViaReport(a) {
   return false;
 }
 
-async function confirmAssignment(orderId, account) {
+const assignmentBusy = new Set();
+async function confirmAssignment(orderId, account, btn) {
   const a = assignments.find(x => x.order_id === orderId && x.account === account);
   if (!a) { toast('Assignment tidak ditemukan di daftar.', 'err'); return; }
-  // Order batch wajib lewat /report; /check hanya untuk flow single.
-  if (a.mode === 'batch') {
-    try { await settleViaReport(a); } catch (e) { toast(e.message, 'err'); }
-    return;
-  }
+  const key = a.order_id + '|' + a.account;
+  if (assignmentBusy.has(key)) return;
+  assignmentBusy.add(key);
+  if (btn) btn.disabled = true;
   try {
-    const d = await api('/check?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
-    recordEarning(a.account, d.status === 'on_check' ? a.reward : (d.reward != null ? d.reward : a.reward), a.order_id);
-    removeAssignment(a);
-    await loadAccounts();
-    if (d.status === 'on_check') { toast('Dilaporkan (on_check). Like/follow Instagram dibayar setelah sistem melihat aksi-nya; akun juga terkonfirmasi jika ini like pertama.', 'ok'); watchConfirm(a.account); }
-    else toast('Selesai. Reward ' + fmtUSD(d.reward) + ' masuk saldo.', 'ok');
-  } catch (e) {
-    if (e.code === 'order_not_taken') {
-      // Bisa jadi assignment batch atau sudah kedaluwarsa. Coba /report sekali;
-      // assignment hanya dihapus bila laporan diterima server.
-      try { await settleViaReport(a); } catch (e2) { toast(e2.message, 'err'); }
+    // Order batch wajib lewat /report; /check hanya untuk flow single.
+    if (a.mode === 'batch') {
+      try { await settleViaReport(a); } catch (e) { toast(e.message, 'err'); }
       return;
     }
-    toast(e.message, 'err');
-  }
+    try {
+      const d = await api('/check?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
+      recordEarning(a.account, d.status === 'on_check' ? a.reward : (d.reward != null ? d.reward : a.reward), a.order_id);
+      removeAssignment(a);
+      await loadAccounts();
+      if (d.status === 'on_check') { toast('Dilaporkan (on_check). Like/follow Instagram dibayar setelah sistem melihat aksi-nya; akun juga terkonfirmasi jika ini like pertama.', 'ok'); watchConfirm(a.account); }
+      else toast('Selesai. Reward ' + fmtUSD(d.reward) + ' masuk saldo.', 'ok');
+    } catch (e) {
+      if (e.code === 'order_not_taken') {
+        // Bisa jadi assignment batch atau sudah kedaluwarsa. Coba /report sekali;
+        // assignment hanya dihapus bila laporan diterima server.
+        try { await settleViaReport(a); } catch (e2) { toast(e2.message, 'err'); }
+        return;
+      }
+      toast(e.message, 'err');
+    }
+  } finally { assignmentBusy.delete(key); if (btn) btn.disabled = false; }
 }
 
-async function ignoreAssignment(orderId, account) {
+async function ignoreAssignment(orderId, account, btn) {
   const a = assignments.find(x => x.order_id === orderId && x.account === account);
   if (!a) return;
+  const key = a.order_id + '|' + a.account;
+  if (assignmentBusy.has(key)) return;
+  assignmentBusy.add(key);
+  if (btn) btn.disabled = true;
   try {
     await api('/ignore?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
     removeAssignment(a);
     toast('Assignment dilepas. Order tidak ditawarkan ke akun ini ~24 jam.', 'ok');
   } catch (e) { toast(e.message, 'err'); }
+  finally { assignmentBusy.delete(key); if (btn) btn.disabled = false; }
 }
 
 // ---------- Website Traffic ----------
@@ -1399,20 +1450,25 @@ async function loadTrafficOrders() {
     box.innerHTML = '<table><thead><tr><th>Order</th><th>Service</th><th>URL</th><th>Kunjungan</th><th></th></tr></thead><tbody>' +
       list.map(o => '<tr><td>#' + esc(o.order_id) + '</td><td>' + esc(o.service_id) + '</td><td class="url">' + trafficLink(o.url) + '</td><td>' + esc(o.quantity) + '</td><td><button class="btn green sm" type="button" data-ttake="' + esc(o.order_id) + '">Take</button></td></tr>').join('') +
       '</tbody></table>';
-    box.querySelectorAll('[data-ttake]').forEach(b => b.addEventListener('click', () => takeTrafficOrder(+b.dataset.ttake)));
+    box.querySelectorAll('[data-ttake]').forEach(b => b.addEventListener('click', () => takeTrafficOrder(+b.dataset.ttake, b)));
   } catch (e) {
     if (isTrafficBlocked(e)) showTrafficAlert(e);
     box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
   }
 }
 
-async function takeTrafficOrder(orderId) {
+const trafficTakeBusy = new Set();
+async function takeTrafficOrder(orderId, btn) {
+  if (trafficTakeBusy.has(orderId)) return;
+  trafficTakeBusy.add(orderId);
+  if (btn) btn.disabled = true;
   try {
     const d = await api('/traffic/take', { method: 'POST', body: JSON.stringify({ order_ids: [orderId] }) });
     const r = (d.results || [])[0] || {};
     if (r.ok) { toast('Order #' + orderId + ' diambil. Kerjakan sebelum 24 jam tanpa laporan.', 'ok'); await loadTrafficTaken(); await loadTrafficOrders(); }
     else toast('Take gagal: ' + (r.error || 'tidak diketahui'), 'err');
   } catch (e) { toast(e.message, 'err'); }
+  finally { trafficTakeBusy.delete(orderId); if (btn) btn.disabled = false; }
 }
 
 async function loadTrafficTaken() {
@@ -1428,8 +1484,8 @@ async function loadTrafficTaken() {
         '<td><div class="row"><input type="number" min="0" placeholder="kunjungan" id="tdel-' + i + '" style="width:130px"><button class="btn blue sm" type="button" data-treport="' + i + '">Lapor</button><button class="btn green sm" type="button" data-tdone="' + i + '">Selesai</button></div></td>' +
         '<td><button class="btn gray sm" type="button" data-trelease="' + i + '">Release</button></td></tr>'
       ).join('') + '</tbody></table>';
-    box.querySelectorAll('[data-treport]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.treport, false)));
-    box.querySelectorAll('[data-tdone]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.tdone, true)));
+    box.querySelectorAll('[data-treport]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.treport, false, b)));
+    box.querySelectorAll('[data-tdone]').forEach(b => b.addEventListener('click', () => reportTraffic(+b.dataset.tdone, true, b)));
     box.querySelectorAll('[data-trelease]').forEach(b => b.addEventListener('click', () => releaseTraffic(+b.dataset.trelease)));
   } catch (e) {
     if (isTrafficBlocked(e)) showTrafficAlert(e);
@@ -1437,12 +1493,17 @@ async function loadTrafficTaken() {
   }
 }
 
-async function reportTraffic(i, done) {
+const trafficReportBusy = new Set();
+async function reportTraffic(i, done, btn) {
   const o = trafficTaken[i];
   if (!o) return;
   const input = document.getElementById('tdel-' + i);
   const delivered = input ? +input.value : NaN;
   if (!delivered || delivered < 0) { toast('Isi jumlah delivered dulu.', 'err'); return; }
+  const key = o.order_id;
+  if (trafficReportBusy.has(key)) return;
+  trafficReportBusy.add(key);
+  if (btn) btn.disabled = true;
   const body = { reports: [{ order_id: o.order_id, delivered }] };
   if (done) body.reports[0].done = true;
   try {
@@ -1452,6 +1513,7 @@ async function reportTraffic(i, done) {
     else toast('Report gagal: ' + (r.error || 'tidak diketahui'), 'err');
     await loadTrafficTaken();
   } catch (e) { toast(e.message, 'err'); }
+  finally { trafficReportBusy.delete(key); if (btn) btn.disabled = false; }
 }
 
 async function releaseTraffic(i) {
