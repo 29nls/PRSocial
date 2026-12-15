@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -11,6 +11,19 @@ test('profil Instagram dikenali', () => {
 test('post Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/p/Cabc123/'), { type: 'post', target: 'Cabc123' });
   assert.deepEqual(parseTarget('https://www.instagram.com/reel/XyZ_9/'), { type: 'post', target: 'XyZ_9' });
+});
+
+test('post dengan awalan username dikenali sebagai post, bukan profil', () => {
+  // Tautan grid profil memakai bentuk /<username>/p/<shortcode>/ (terukur di
+  // halaman hidup). Dulu bentuk ini terbaca profil, jadi order like dijalankan
+  // sebagai follow ke akun itu.
+  assert.deepEqual(parseTarget('https://www.instagram.com/hitam_20_00/p/DgIvIgzIgf5/'), { type: 'post', target: 'DgIvIgzIgf5' });
+  assert.deepEqual(parseTarget('https://www.instagram.com/hitam_20_00/reel/AbC123/'), { type: 'post', target: 'AbC123' });
+  // Profil dengan awalan username tetap profil.
+  assert.deepEqual(parseTarget('https://www.instagram.com/hitam_20_00/'), { type: 'profile', target: 'hitam_20_00' });
+  // /p/ tanpa shortcode tetap bukan post, dengan atau tanpa awalan username.
+  assert.equal(parseTarget('https://www.instagram.com/p/'), null);
+  assert.equal(parseTarget('https://www.instagram.com/hitam_20_00/p/'), null);
 });
 
 test('domain lain dan URL rusak ditolak', () => {
@@ -171,6 +184,37 @@ test('tombol di luar scope tidak pernah dipilih untuk diklik', () => {
   // Tombol header tetap menang walau ada Follow lain di luar scope.
   const header = { text: 'Follow', ariaLabel: '', inHeader: true };
   assert.equal(pickFollow([{ text: 'Follow', ariaLabel: '', inHeader: false }, header]), header);
+});
+
+test('pickFollow tidak pernah memilih tombol yang sudah Following atau Diminta', () => {
+  // "following".startsWith("follow"): pencocokan awalan saja membuat tombol
+  // unfollow ikut terpilih. Di halaman hidup ini terjadi pada profil yang sudah
+  // di-follow (label "FollowingDown chevron icon").
+  assert.equal(pickFollow([{ text: 'FollowingDown chevron icon', ariaLabel: 'Down chevron icon', inScope: true }]), null);
+  assert.equal(pickFollow([{ text: 'Mengikuti', ariaLabel: '', inScope: true }]), null);
+  assert.equal(pickFollow([{ text: 'Diminta', ariaLabel: '', inScope: true }]), null);
+  // Penjaga berlaku walau tombol Follow asli ada di daftar yang sama.
+  const follow = { text: 'Follow', ariaLabel: '', inScope: true };
+  assert.equal(pickFollow([{ text: 'Mengikuti', ariaLabel: '', inScope: true }, follow]), follow);
+});
+
+test('container scope: yang terdalam dipilih, bukan header atau main', () => {
+  // Header memuat Message+Following dan baris aksi di dalamnya memuat pasangan
+  // yang sama; yang dipakai harus baris aksi (kedalaman terbesar).
+  assert.equal(pickFollowScope([
+    { index: 0, depth: 5, labels: ['Following', 'Message'] },
+    { index: 1, depth: 9, labels: ['Following', 'Message'] },
+  ]), 1);
+  // Action bar post: Like 16x16 milik komentar tidak satu container dengan
+  // Share, jadi hanya bar yang memuat Comment+Share yang terpilih.
+  assert.equal(pickLikeScope([
+    { index: 0, depth: 6, labels: ['Comment', 'Reply', 'Like'] },
+    { index: 1, depth: 8, labels: ['Like', 'Comment', 'Repost', 'Share post by hitam_20_00'] },
+  ]), 1);
+  // Tidak ada container yang memuat pasangan penanda berarti tidak ada scope.
+  assert.equal(pickLikeScope([{ index: 0, depth: 4, labels: ['Like', 'Comment'] }]), null);
+  assert.equal(pickFollowScope([{ index: 0, depth: 4, labels: ['Following'] }]), null);
+  assert.equal(pickFollowScope([]), null);
 });
 
 test('tombol like yang sudah pressed tidak pernah dipilih', () => {

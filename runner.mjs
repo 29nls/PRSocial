@@ -382,10 +382,15 @@ export function parseTarget(url) {
   if (host !== 'instagram.com') return null;
   const parts = u.pathname.split('/').filter(Boolean);
   if (!parts.length) return null;
-  if (parts[0] === 'p' || parts[0] === 'reel' || parts[0] === 'tv') {
-    // /p/ tanpa shortcode bukan post: tanpa ini target jadi undefined dan
-    // doLike membuka /p/undefined/.
-    return parts[1] ? { type: 'post', target: parts[1] } : null;
+  // Post juga tampil dengan awalan username: /<username>/p/<shortcode>/ (bentuk
+  // tautan grid profil yang terukur di halaman hidup). Dulu bentuk itu terbaca
+  // sebagai profil, sehingga order like dijalankan sebagai follow. Segmen post
+  // dikenali di posisi mana pun; shortcode wajib ada, jadi /p/ tanpa shortcode
+  // tetap bukan post dan doLike tidak membuka /p/undefined/.
+  const postAt = parts.findIndex((seg) => seg === 'p' || seg === 'reel' || seg === 'tv');
+  if (postAt !== -1) {
+    const code = parts[postAt + 1];
+    return code ? { type: 'post', target: code } : null;
   }
   // Segmen khusus Instagram bukan username (daftar sama seperti di
   // loggedInUsername, ditambah stories).
@@ -487,20 +492,33 @@ export const LIKE_LABELS = {
   already: ['unlike', 'batal suka', 'tidak suka', 'ya no me gusta'],
   like: ['like', 'suka', 'me gusta'],
 };
+// Penanda container, bukan status. Action bar post memuat kontrol komentar dan
+// bagikan; baris aksi profil memuat kontrol pesan dan follow. Ketiga daftar ini
+// hanya dipakai untuk menemukan container scope, tidak pernah untuk menyatakan
+// status follow/like.
+export const COMMENT_LABELS = ['comment', 'komentar', 'comentar'];
+export const SHARE_LABELS = ['share', 'bagikan', 'compartir', 'compartilhar'];
+export const MESSAGE_LABELS = ['message', 'email', 'pesan', 'kirim pesan'];
+// Satu kontrol follow bisa berlabel ikuti/mengikuti/diminta: untuk menemukan
+// baris aksi profil, ketiga kelompok itu sama-sama berarti "kontrol follow".
+const FOLLOW_ANY = [...FOLLOW_LABELS.already, ...FOLLOW_LABELS.requested, ...FOLLOW_LABELS.follow];
 
 function labelMatch(labels, value) {
   const text = String(value || '').trim().toLowerCase();
   return !!text && labels.some((label) => text.startsWith(label));
 }
 
-// Status follow dari satu snapshot tombol. Hanya tombol di dalam header profil
-// yang dihitung, karena tombol di luar header bisa milik akun rekomendasi
-// (carousel "Suggested for you"); dulu satu tombol "Following" di sana membuat
-// profil yang belum di-follow terbaca 'already' dan ordernya dilepas tanpa
-// aksi. scopeFound false berarti container header tidak ada: tidak ada tombol
-// yang boleh menyatakan status apa pun, dan tidak ada fallback ke seluruh
-// halaman. Tanpa itu, tombol Follow pertama di halaman (akun rekomendasi)
-// dipakai sebagai dasar aksi, yaitu follow ke akun orang lain.
+// Status follow dari satu snapshot tombol. Hanya tombol di dalam baris aksi
+// profil (container yang memuat kontrol pesan + kontrol follow) yang dihitung.
+// Scope-nya bukan <header> karena carousel akun rekomendasi kini berada DI
+// DALAM header: pada halaman hidup, header profil @instagram berisi 21 tombol
+// termasuk "Similar accounts" dan chevron "Next", jadi satu tombol "Following"
+// dari akun rekomendasi bisa membuat profil yang belum di-follow terbaca
+// 'already' dan ordernya dilepas tanpa aksi. scopeFound false berarti baris
+// aksi tidak ada: tidak ada tombol yang boleh menyatakan status apa pun, dan
+// tidak ada fallback ke seluruh halaman. Tanpa itu, tombol Follow pertama di
+// halaman (akun rekomendasi) dipakai sebagai dasar aksi, yaitu follow ke akun
+// orang lain.
 export function followState(snapshot) {
   const buttons = Array.isArray(snapshot && snapshot.buttons) ? snapshot.buttons : [];
   if (snapshot && snapshot.scopeFound === false) return 'missing';
@@ -522,12 +540,15 @@ export function followState(snapshot) {
   return 'missing';
 }
 
-// Status like dari satu snapshot tombol. Hanya tombol di dalam artikel post itu
-// sendiri yang boleh menyatakan status. Di luar itu ada tombol suka komentar
-// dan post rekomendasi; dulu salah satunya terbaca sebagai status post target,
-// sehingga post yang sudah di-like terbaca belum, lalu di-unlike. scopeFound
-// false berarti artikel tidak ada: statusnya 'missing' tanpa fallback ke
-// seluruh halaman, supaya tombol suka komentar tidak dijadikan target.
+// Status like dari satu snapshot tombol. Hanya tombol di dalam action bar post
+// yang boleh menyatakan status. Scope-nya bukan <article> karena di halaman
+// post hidup tidak ada elemen article sama sekali; bar aksinya adalah container
+// yang juga memuat kontrol komentar dan bagikan. Di luar bar itu ada tombol
+// suka komentar (16x16) yang muncul lebih dulu di DOM, dan dulu salah satunya
+// terbaca sebagai status post target sehingga post yang sudah di-like terbaca
+// belum, lalu di-unlike. scopeFound false berarti bar tidak ada: statusnya
+// 'missing' tanpa fallback ke seluruh halaman, supaya tombol suka komentar
+// tidak dijadikan target.
 export function likeState(snapshot) {
   const buttons = Array.isArray(snapshot && snapshot.buttons) ? snapshot.buttons : [];
   if (snapshot && snapshot.scopeFound === false) return 'missing';
@@ -552,7 +573,16 @@ export function likeState(snapshot) {
 // objek yang salah tidak bisa dibatalkan.
 export function pickFollow(buttons) {
   const list = Array.isArray(buttons) ? buttons : [];
-  const usable = (b) => !!b && (labelMatch(FOLLOW_LABELS.follow, b.text) || labelMatch(FOLLOW_LABELS.follow, b.ariaLabel));
+  // "following".startsWith("follow") berarti label 'follow' saja tidak cukup:
+  // tombol profil yang SUDAH di-follow ikut cocok, dan di halaman hidup
+  // pickFollow memang sempat mengembalikan "FollowingDown chevron icon" untuk
+  // profil yang sudah di-follow. Mengkliknya melepas follow. Penjaga ini ada di
+  // sini, bukan hanya di pemanggil, supaya invariant-nya tidak bergantung pada
+  // pengecekan state sebelum pick.
+  const taken = (value) => labelMatch(FOLLOW_LABELS.already, value) || labelMatch(FOLLOW_LABELS.requested, value);
+  const usable = (b) => !!b
+    && (labelMatch(FOLLOW_LABELS.follow, b.text) || labelMatch(FOLLOW_LABELS.follow, b.ariaLabel))
+    && !taken(b.text) && !taken(b.ariaLabel);
   return list.find((b) => (b.inHeader === true || b.inScope === true) && usable(b)) || null;
 }
 
@@ -564,14 +594,91 @@ export function pickLike(buttons) {
   return list.find((b) => (b.inArticle === true || b.inScope === true) && usable(b)) || null;
 }
 
-// Kolektor data tombol. Sisi halaman TIDAK memutuskan label apa pun: semua
-// button/div[role="button"] di dalam container scope dikumpulkan apa adanya,
-// lalu followState/likeState/pickFollow/pickLike yang mencocokkan label di
-// sisi Node lewat labelMatch. Dulu aturan trim+lowercase+awalan ditulis ulang
-// di sini, jadi mengubah labelMatch di satu sisi diam diam menyimpang dari
-// sisi lain. Daftar dibatasi 40 elemen supaya penanda indeks tetap kecil.
-async function collectScope(page, { rootSelector, attr, readPressed, skipCommentList }) {
-  return page.evaluate(({ rootSelector, attr, readPressed, skipCommentList }) => {
+// Pemilih container scope. Halaman melaporkan kandidat mentah: setiap elemen
+// yang memuat minimal dua kontrol, dengan kedalaman DOM dan label apa adanya.
+// Yang dipakai adalah kandidat TERDALAM yang memuat satu label dari tiap grup,
+// yaitu baris aksi tersempit, bukan seluruh <header> atau <main>. Semua
+// keputusan label ada di sini lewat labelMatch, tidak di page.evaluate.
+export function pickScope(candidates, groups) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const ok = (labels) => groups.every((group) => labels.some((label) => labelMatch(group, label)));
+  let best = null;
+  for (const c of list) {
+    if (!c || !Array.isArray(c.labels) || !ok(c.labels)) continue;
+    if (!best || c.depth > best.depth) best = c;
+  }
+  return best ? best.index : null;
+}
+
+// Baris aksi profil: kontrol pesan (Message/Email/Pesan) berdampingan dengan
+// kontrol follow. Bukan header, karena carousel rekomendasi ada di dalamnya.
+export function pickFollowScope(candidates) {
+  return pickScope(candidates, [MESSAGE_LABELS, FOLLOW_ANY]);
+}
+
+// Action bar post: kontrol komentar berdampingan dengan kontrol bagikan.
+export function pickLikeScope(candidates) {
+  return pickScope(candidates, [COMMENT_LABELS, SHARE_LABELS]);
+}
+
+// Kolektor kandidat container. Sisi halaman TIDAK memutuskan label apa pun: ia
+// hanya mengumpulkan label mentah tiap kontrol beserta leluhurnya, lalu
+// pickScope/pickFollowScope/pickLikeScope yang memilih container di sisi Node.
+// Dulu aturan trim+lowercase+awalan ditulis ulang di sini, jadi mengubah
+// labelMatch di satu sisi diam diam menyimpang dari sisi lain.
+async function scanScope(page, { rootSelector, attr }) {
+  return page.evaluate(({ rootSelector, attr }) => {
+    const ariaOf = (el) => {
+      const own = el.getAttribute('aria-label');
+      if (own) return own;
+      const svg = el.querySelector('svg[aria-label]');
+      return svg ? svg.getAttribute('aria-label') || '' : '';
+    };
+    // Penanda kandidat dari snapshot sebelumnya dibuang supaya indeks yang
+    // dipakai tidak menunjuk elemen lama.
+    for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
+    const root = document.querySelector(rootSelector);
+    if (!root) return { scopeFound: false, candidates: [] };
+    // Batas 200 kontrol, bukan 40 seperti daftar tombol yang diklik: di halaman
+    // post, hati komentar muncul sebelum action bar di DOM, jadi post dengan
+    // banyak komentar bisa mendorong bar itu melewati batas 40 dan scope-nya
+    // hilang. Terukur di halaman hidup: 13 kontrol di main menghasilkan 24
+    // kandidat / 2 KB, 21 kontrol di header menghasilkan 52 kandidat / 3,5 KB.
+    const controls = [...root.querySelectorAll('button, div[role="button"]')].slice(0, 200);
+    if (!controls.length) return { scopeFound: true, candidates: [] };
+    const map = new Map();
+    for (const el of controls) {
+      const labels = [(el.textContent || '').trim(), ariaOf(el).trim()].filter(Boolean);
+      for (let node = el; node; node = node.parentElement) {
+        const info = map.get(node) || { count: 0, labels: new Set() };
+        info.count += 1;
+        if (info.labels.size < 80) for (const label of labels) info.labels.add(label);
+        map.set(node, info);
+        if (node === root) break;
+      }
+    }
+    const depthOf = (el) => {
+      let d = 0;
+      for (let n = el; n; n = n.parentElement) d += 1;
+      return d;
+    };
+    const candidates = [];
+    let index = 0;
+    for (const [el, info] of map) {
+      if (info.count < 2 || !el.isConnected) continue;
+      el.setAttribute(attr, String(index));
+      candidates.push({ index, depth: depthOf(el), labels: [...info.labels] });
+      index += 1;
+    }
+    return { scopeFound: true, candidates };
+  }, { rootSelector, attr });
+}
+
+// Kolektor tombol di dalam container yang sudah dipilih pickScope. Penanda
+// indeks dipasang di sini supaya clickMarked menunjuk elemen yang sama; daftar
+// dibatasi 40 elemen supaya penanda tetap kecil.
+async function collectIn(page, { containerAttr, containerIndex, attr, readPressed, skipCommentList }) {
+  return page.evaluate(({ containerAttr, containerIndex, attr, readPressed, skipCommentList }) => {
     const ariaOf = (el) => {
       const own = el.getAttribute('aria-label');
       if (own) return own;
@@ -581,9 +688,9 @@ async function collectScope(page, { rootSelector, attr, readPressed, skipComment
     // Penanda snapshot sebelumnya dibuang supaya klik tidak mengenai tombol
     // yang sudah tidak ada di daftar yang baru.
     for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
-    const root = document.querySelector(rootSelector);
-    if (!root) return { scopeFound: false, buttons: [] };
-    const nodes = [...root.querySelectorAll('button, div[role="button"]')]
+    const container = document.querySelector(`[${containerAttr}="${containerIndex}"]`);
+    if (!container) return { scopeFound: false, buttons: [] };
+    const nodes = [...container.querySelectorAll('button, div[role="button"]')]
       .filter((el) => !(skipCommentList && el.closest('ul')))
       .slice(0, 40);
     return {
@@ -601,23 +708,48 @@ async function collectScope(page, { rootSelector, attr, readPressed, skipComment
         };
       }),
     };
-  }, { rootSelector, attr, readPressed, skipCommentList });
+  }, { containerAttr, containerIndex, attr, readPressed, skipCommentList });
 }
 
-// Snapshot tombol profil untuk followState. Scope: <header> halaman profil.
-// Tombol aksi profil ada di sana dan carousel akun rekomendasi ada di luarnya.
-// Kalau Instagram mengganti nama elemennya, scopeFound false: ordernya
-// dilepas tanpa aksi dan catatannya menyebut selector yang perlu diperbaiki.
-function readFollowSnapshot(page) {
-  return collectScope(page, { rootSelector: 'header', attr: 'data-prsocial-follow', readPressed: false });
+// Snapshot tombol profil untuk followState. Scope-nya BUKAN seluruh <header>:
+// carousel akun rekomendasi sekarang berada di dalam header (terukur pada
+// halaman hidup @instagram: 21 tombol di header termasuk "Similar accounts" dan
+// "Next"), jadi satu "Following" dari akun rekomendasi bisa membuat profil yang
+// belum di-follow terbaca 'already'. Scope-nya baris aksi profil: container
+// terdalam yang memuat kontrol pesan dan kontrol follow. Kalau baris itu tidak
+// ada, scopeFound false: ordernya dilepas tanpa aksi, bukan klik tombol asal.
+export async function readFollowSnapshot(page) {
+  const scan = await scanScope(page, { rootSelector: 'header', attr: 'data-prsocial-follow-row' });
+  if (!scan.scopeFound) return { scopeFound: false, buttons: [] };
+  const row = pickFollowScope(scan.candidates);
+  if (row === null) return { scopeFound: false, buttons: [] };
+  return collectIn(page, {
+    containerAttr: 'data-prsocial-follow-row',
+    containerIndex: row,
+    attr: 'data-prsocial-follow',
+    readPressed: false,
+    skipCommentList: false,
+  });
 }
 
-// Snapshot tombol like untuk likeState. Scope: artikel pertama di halaman,
-// karena di halaman /p/ itu post targetnya sendiri. Elemen di dalam <ul>
-// dibuang karena daftar komentar ada di sana dan setiap komentar punya tombol
-// suka sendiri, yang dulu bisa terbaca sebagai status post target.
-function readLikeSnapshot(page) {
-  return collectScope(page, { rootSelector: 'article', attr: 'data-prsocial-like', readPressed: true, skipCommentList: true });
+// Snapshot tombol like untuk likeState. Scope-nya BUKAN <article>: di halaman
+// post hidup tidak ada elemen article sama sekali (terukur: articles 0), post
+// dan komentar dirender di dalam <main>. Action bar post adalah container yang
+// juga memuat kontrol "Comment" dan "Share"; tombol "Like" 16x16 milik
+// komentar muncul LEBIH DULU di DOM, jadi scope lebar akan mengklik komentar.
+// <ul> tetap dilewati bila daftar komentar dirender dengan elemen itu.
+export async function readLikeSnapshot(page) {
+  const scan = await scanScope(page, { rootSelector: 'main', attr: 'data-prsocial-like-row' });
+  if (!scan.scopeFound) return { scopeFound: false, buttons: [] };
+  const bar = pickLikeScope(scan.candidates);
+  if (bar === null) return { scopeFound: false, buttons: [] };
+  return collectIn(page, {
+    containerAttr: 'data-prsocial-like-row',
+    containerIndex: bar,
+    attr: 'data-prsocial-like',
+    readPressed: true,
+    skipCommentList: true,
+  });
 }
 
 // Klik tombol yang ditandai snapshot terakhir. Penandanya dibuat dari indeks
@@ -691,14 +823,14 @@ async function doFollow(page, username) {
     // Catatan menyebut selector yang perlu diperiksa bila container-nya
     // hilang, supaya penyebabnya bisa dibetulkan dan bukan ditebak.
     const note = snapshot.scopeFound === false
-      ? 'header profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector header'
+      ? 'baris aksi profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Message/Follow'
       : 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)';
     return { ok: false, note, code };
   }
 
   const target = pickFollow(snapshot.buttons);
   if (!target) {
-    return postActionFailure(page, 'tidak ada tombol Follow di dalam header, bentuk halaman mungkin berubah: periksa selector header');
+    return postActionFailure(page, 'tidak ada tombol Follow di baris aksi profil, bentuk halaman mungkin berubah: periksa selector Message/Follow');
   }
   const clicked = await clickMarked(page, 'data-prsocial-follow', target);
   if (!clicked) return postActionFailure(page, 'klik Follow gagal');
@@ -735,14 +867,14 @@ async function doLike(page, shortcode) {
     // Catatan menyebut selector yang perlu diperiksa bila artikelnya hilang,
     // supaya penyebabnya bisa dibetulkan dan bukan ditebak.
     const note = snapshot.scopeFound === false
-      ? 'artikel post tidak ditemukan, bentuk halaman mungkin berubah: periksa selector article'
+      ? 'action bar post tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Comment/Share'
       : 'tombol Like tidak ditemukan';
     return { ok: false, note, code };
   }
 
   const target = pickLike(snapshot.buttons);
   if (!target) {
-    return postActionFailure(page, 'tidak ada tombol Like di dalam artikel, bentuk halaman mungkin berubah: periksa selector article');
+    return postActionFailure(page, 'tidak ada tombol Like di action bar post, bentuk halaman mungkin berubah: periksa selector Comment/Share');
   }
   const clicked = await clickMarked(page, 'data-prsocial-like', target);
   if (!clicked) return postActionFailure(page, 'klik Like gagal');
