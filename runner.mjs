@@ -477,8 +477,8 @@ async function postActionFailure(page, note) {
 // Instagram melokalkan label tombolnya, dan akun target di layanan ini banyak
 // orang Indonesia. Halaman berbahasa Indonesia menampilkan Ikuti/Mengikuti/
 // Diminta dan Suka/Batal suka. Dulu label itu tidak dikenal, tombolnya terbaca
-// 'missing', order dilepas sebagai private_or_missing, dan refusal menumpuk
-// sampai akun di-rest server. Pencocokan memakai awalan (prefix), bukan sama
+// 'missing', ordernya dilepas sebagai kegagalan tanpa aksi, dan refusal
+// menumpuk sampai akun di-rest server. Pencocokan memakai awalan (prefix), bukan sama
 // persis, karena textContent tombol ikut memuat nama ikonnya, misalnya
 // "FollowingDown chevron icon". Spanyol dan Portugis ikut didaftarkan karena
 // tambahannya cuma satu string per label dan halaman bisa tampil dalam bahasa
@@ -506,6 +506,38 @@ const FOLLOW_ANY = [...FOLLOW_LABELS.already, ...FOLLOW_LABELS.requested, ...FOL
 function labelMatch(labels, value) {
   const text = String(value || '').trim().toLowerCase();
   return !!text && labels.some((label) => text.startsWith(label));
+}
+
+// Penanda halaman profil, bukan penanda tombol. Dulu scope yang hilang selalu
+// memakai satu kode yang sama, padahal penyebabnya bisa tiga hal berbeda dan
+// pengelompokan itu menyembunyikan mana yang benar. Daftar kata, bukan cabang,
+// supaya varian wording baru cukup ditambah satu string di sini. Hanya kalimat
+// gate lengkap yang boleh masuk: bodyText memuat seluruh halaman (bio, caption,
+// sidebar), jadi fragmen seperti "private account" atau "follow to see their
+// photos" bisa muncul di profil publik dan salah menyebutnya private. Kalau
+// kalimat gate tidak dikenali, hasilnya profile_scope_missing, yang aman.
+export const PROFILE_PAGE_MARKERS = {
+  privateProfile: [
+    'this profile is private',
+    'this account is private',
+  ],
+  unavailable: [
+    "sorry, this page isn't available",
+  ],
+};
+
+// Halaman bisa memakai apostrophe tipografis; samakan dulu supaya satu string
+// daftar tetap cocok tanpa menduplikasi variannya.
+function normalizePageText(value) {
+  return String(value || '').toLowerCase().replace(/\u2019/g, "'");
+}
+
+// Penanda dari teks body halaman. Murni supaya bisa diuji tanpa browser dan
+// supaya keputusan wording tetap di sisi Node, seperti labelMatch.
+export function profilePageMarkers(bodyText) {
+  const text = normalizePageText(bodyText);
+  const has = (group) => PROFILE_PAGE_MARKERS[group].some((phrase) => text.includes(phrase));
+  return { privateProfile: has('privateProfile'), unavailable: has('unavailable') };
 }
 
 // Status follow dari satu snapshot tombol. Hanya tombol di dalam baris aksi
@@ -538,6 +570,49 @@ export function followState(snapshot) {
   // 'requested' dipetakan ke hasil yang sama seperti 'already' oleh pemanggil:
   // permintaan follow ke akun private bukan follow yang selesai.
   return 'missing';
+}
+
+// Kode pelepasan untuk halaman profil yang tidak memberikan status follow.
+// Urutannya penting: halaman "tidak tersedia" lebih spesifik daripada penanda
+// private, dan snapshot tanpa penanda berarti masalahnya di scope, bukan di
+// privasi akun. Murni supaya bisa diuji tanpa browser.
+export function followFailureCode(snapshot) {
+  const markers = (snapshot && snapshot.markers) || {};
+  if (markers.unavailable === true) return 'profile_not_found';
+  if (markers.privateProfile === true) return 'profile_private';
+  return 'profile_scope_missing';
+}
+
+// Satu pintu untuk kode pelepasan: klasifikasi nyata dari classifyFailure
+// (sesi mati, checkpoint, captcha, batas laju) selalu menang atas penanda
+// halaman. Sesi mati tidak boleh dilaporkan sebagai profil private.
+export function actionFailureCode(classified, snapshot) {
+  if (classified && classified !== 'unknown') return classified;
+  return followFailureCode(snapshot);
+}
+
+// Hasil pelepasan untuk status yang sudah final tanpa aksi. Kode dibuat stabil
+// supaya jurnal bisa dianalisis tanpa mencocokkan teks note. State lain bukan
+// tanggung jawab helper ini: pemanggil hanya meneruskannya untuk already dan
+// requested, jadi null membuat pemanggilan yang salah terlihat.
+export function earlyFollowOutcome(state) {
+  if (state === 'already') {
+    return {
+      ok: false,
+      already: true,
+      note: 'sudah follow sebelum order ini, tidak ada aksi',
+      code: 'already_following',
+    };
+  }
+  if (state === 'requested') {
+    return {
+      ok: false,
+      already: true,
+      note: 'permintaan follow sudah terkirim sebelumnya, tidak ada aksi',
+      code: 'follow_requested',
+    };
+  }
+  return null;
 }
 
 // Status like dari satu snapshot tombol. Hanya tombol di dalam action bar post
@@ -637,15 +712,20 @@ async function scanScope(page, { rootSelector, attr }) {
     // Penanda kandidat dari snapshot sebelumnya dibuang supaya indeks yang
     // dipakai tidak menunjuk elemen lama.
     for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
+    // Teks halaman dibaca di evaluate yang sama dengan kandidat: penanda
+    // private/tidak tersedia tidak boleh butuh evaluate atau request kedua, dan
+    // kasus header hilang (profil private) tetap membawa teksnya. Dipotong 4000
+    // karakter seperti gatherFailureEvidence supaya payload tetap kecil.
+    const bodyText = (document.body ? document.body.innerText || '' : '').slice(0, 4000);
     const root = document.querySelector(rootSelector);
-    if (!root) return { scopeFound: false, candidates: [] };
+    if (!root) return { scopeFound: false, candidates: [], bodyText };
     // Batas 200 kontrol, bukan 40 seperti daftar tombol yang diklik: di halaman
     // post, hati komentar muncul sebelum action bar di DOM, jadi post dengan
     // banyak komentar bisa mendorong bar itu melewati batas 40 dan scope-nya
     // hilang. Terukur di halaman hidup: 13 kontrol di main menghasilkan 24
     // kandidat / 2 KB, 21 kontrol di header menghasilkan 52 kandidat / 3,5 KB.
     const controls = [...root.querySelectorAll('button, div[role="button"]')].slice(0, 200);
-    if (!controls.length) return { scopeFound: true, candidates: [] };
+    if (!controls.length) return { scopeFound: true, candidates: [], bodyText };
     const map = new Map();
     for (const el of controls) {
       const labels = [(el.textContent || '').trim(), ariaOf(el).trim()].filter(Boolean);
@@ -670,7 +750,7 @@ async function scanScope(page, { rootSelector, attr }) {
       candidates.push({ index, depth: depthOf(el), labels: [...info.labels] });
       index += 1;
     }
-    return { scopeFound: true, candidates };
+    return { scopeFound: true, candidates, bodyText };
   }, { rootSelector, attr });
 }
 
@@ -720,16 +800,21 @@ async function collectIn(page, { containerAttr, containerIndex, attr, readPresse
 // ada, scopeFound false: ordernya dilepas tanpa aksi, bukan klik tombol asal.
 export async function readFollowSnapshot(page) {
   const scan = await scanScope(page, { rootSelector: 'header', attr: 'data-prsocial-follow-row' });
-  if (!scan.scopeFound) return { scopeFound: false, buttons: [] };
+  // Penanda dihitung dari teks yang sudah dibaca scanScope, jadi tidak ada
+  // evaluate kedua dan tidak ada request tambahan. Profil private justru tidak
+  // punya scope, jadi penanda harus tetap ikut di jalur scopeFound false.
+  const markers = profilePageMarkers(scan.bodyText);
+  if (!scan.scopeFound) return { scopeFound: false, buttons: [], markers };
   const row = pickFollowScope(scan.candidates);
-  if (row === null) return { scopeFound: false, buttons: [] };
-  return collectIn(page, {
+  if (row === null) return { scopeFound: false, buttons: [], markers };
+  const collected = await collectIn(page, {
     containerAttr: 'data-prsocial-follow-row',
     containerIndex: row,
     attr: 'data-prsocial-follow',
     readPressed: false,
     skipCommentList: false,
   });
+  return { ...collected, markers };
 }
 
 // Snapshot tombol like untuk likeState. Scope-nya BUKAN <article>: di halaman
@@ -740,17 +825,23 @@ export async function readFollowSnapshot(page) {
 // <ul> tetap dilewati bila daftar komentar dirender dengan elemen itu.
 export async function readLikeSnapshot(page) {
   const scan = await scanScope(page, { rootSelector: 'main', attr: 'data-prsocial-like-row' });
-  if (!scan.scopeFound) return { scopeFound: false, buttons: [] };
+  // Penanda yang sama ikut dibawa: post milik akun private bisa dialihkan ke
+  // halaman profil, jadi kode like tidak perlu menebak penyebabnya sendiri.
+  const markers = profilePageMarkers(scan.bodyText);
+  if (!scan.scopeFound) return { scopeFound: false, buttons: [], markers };
   const bar = pickLikeScope(scan.candidates);
-  if (bar === null) return { scopeFound: false, buttons: [] };
-  return collectIn(page, {
+  if (bar === null) return { scopeFound: false, buttons: [], markers };
+  const collected = await collectIn(page, {
     containerAttr: 'data-prsocial-like-row',
     containerIndex: bar,
     attr: 'data-prsocial-like',
     readPressed: true,
     skipCommentList: true,
   });
+  return { ...collected, markers };
 }
+
+// ---------- Browser per order ----------
 
 // Klik tombol yang ditandai snapshot terakhir. Penandanya dibuat dari indeks
 // daftar mentah kolektor, dan targetnya dipilih di sisi Node dari daftar itu.
@@ -807,24 +898,26 @@ async function doFollow(page, username) {
     state = followState(snapshot);
   }
   // 'requested' diperlakukan seperti 'already': tidak ada aksi yang bisa
-  // dilakukan dan ordernya tidak boleh dilaporkan selesai.
+  // dilakukan dan ordernya tidak boleh dilaporkan selesai. Kode stabil dari
+  // helper supaya kedua status ini tidak jatuh ke jurnal sebagai teks note.
   if (state === 'already' || state === 'requested') {
-    return {
-      ok: false,
-      already: true,
-      note: state === 'requested'
-        ? 'permintaan follow sudah terkirim sebelumnya, tidak ada aksi'
-        : 'sudah follow sebelum order ini, tidak ada aksi',
-    };
+    return earlyFollowOutcome(state);
   }
   if (state !== 'follow') {
+    // Klasifikasi nyata tetap menang; penanda halaman hanya dipakai saat
+    // halaman tidak memberi sinyal lain. Ini yang membedakan profil private,
+    // halaman tidak tersedia, dan bentuk halaman yang berubah.
     const classified = classifyFailure(await gatherFailureEvidence(page));
-    const code = classified === 'unknown' ? 'private_or_missing' : classified;
-    // Catatan menyebut selector yang perlu diperiksa bila container-nya
-    // hilang, supaya penyebabnya bisa dibetulkan dan bukan ditebak.
-    const note = snapshot.scopeFound === false
-      ? 'baris aksi profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Message/Follow'
-      : 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)';
+    const code = actionFailureCode(classified, snapshot);
+    // Catatan mengikuti kode, bukan menebak: profil private dan scope yang
+    // hilang adalah dua penyebab berbeda dan tidak boleh terlihat sama di log.
+    const note = code === 'profile_private'
+      ? 'profil private, follow tidak akan dibayar'
+      : code === 'profile_not_found'
+        ? 'halaman profil tidak tersedia, akun mungkin dihapus atau berganti nama'
+        : snapshot.scopeFound === false
+          ? 'baris aksi profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Message/Follow'
+          : 'tombol Follow tidak ditemukan di baris aksi profil (halaman mungkin belum termuat)';
     return { ok: false, note, code };
   }
 
@@ -863,12 +956,16 @@ async function doLike(page, shortcode) {
   if (state === 'already') return { ok: false, already: true, note: 'sudah like sebelum order ini, tidak ada aksi' };
   if (state !== 'like') {
     const classified = classifyFailure(await gatherFailureEvidence(page));
-    const code = classified === 'unknown' ? 'private_or_missing' : classified;
-    // Catatan menyebut selector yang perlu diperiksa bila artikelnya hilang,
-    // supaya penyebabnya bisa dibetulkan dan bukan ditebak.
-    const note = snapshot.scopeFound === false
-      ? 'action bar post tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Comment/Share'
-      : 'tombol Like tidak ditemukan';
+    const code = actionFailureCode(classified, snapshot);
+    // Catatan ikut kode supaya halaman private tidak dilaporkan sebagai bar
+    // aksi yang berubah bentuk.
+    const note = code === 'profile_private'
+      ? 'profil private, post tidak bisa di-like'
+      : code === 'profile_not_found'
+        ? 'halaman profil tidak tersedia, post tidak bisa di-like'
+        : snapshot.scopeFound === false
+          ? 'action bar post tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Comment/Share'
+          : 'tombol Like tidak ditemukan';
     return { ok: false, note, code };
   }
 
@@ -1190,7 +1287,9 @@ async function main() {
               throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
             }
             const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
-            log(`${tag}: ${result.note}. Order #${order.order_id} dilepas tanpa dilaporkan.`);
+            // Kode ikut dicetak: catatan saja tidak cukup untuk membedakan
+            // profil private, halaman hilang, dan scope yang berubah.
+            log(`${tag}: ${result.code ? `[${result.code}] ` : ''}${result.note}. Order #${order.order_id} dilepas tanpa dilaporkan.`);
             await ignoreOrder(order.order_id, order.account, result.code || result.note || 'aksi gagal');
             skipped++;
             continue;
@@ -1389,7 +1488,8 @@ async function main() {
                 throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
               }
               const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
-              log(`${tag}: ${result.note}. Order #${order.id} dilepas tanpa dilaporkan.`);
+              // Kode ikut dicetak, sama seperti jalur batch di atas.
+              log(`${tag}: ${result.code ? `[${result.code}] ` : ''}${result.note}. Order #${order.id} dilepas tanpa dilaporkan.`);
               await ignoreOrder(order.id, account.username, result.code || result.note || 'aksi gagal');
               skipped++;
               if (!result.already) await sleep(15000);

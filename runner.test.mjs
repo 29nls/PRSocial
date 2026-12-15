@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -90,10 +90,85 @@ test('klasifikasi kegagalan Instagram', () => {
   // Captcha dan batas laju dibaca dari teks halaman.
   assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Please solve the captcha to continue', hasLoginForm: false, hasChallengeText: false }), 'captcha');
   assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Action blocked. Try again later.', hasLoginForm: false, hasChallengeText: false }), 'rate_limited');
-  // Halaman biasa tanpa tanda di atas jatuh ke unknown: caller yang memetakannya
-  // ke private_or_missing bila tombol memang tidak ditemukan.
+  // Halaman biasa tanpa tanda di atas jatuh ke unknown: caller memetakannya ke
+  // profile_scope_missing bila tombol memang tidak ditemukan.
   assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Profil publik biasa', hasLoginForm: false, hasChallengeText: false }), 'unknown');
   assert.equal(classifyFailure({}), 'unknown');
+});
+
+test('penanda halaman profil memisahkan private, tidak tersedia, dan scope', () => {
+  // Wording terukur di halaman hidup: @mohammad110gha memakai "This profile is
+  // private". Versi lama "This account is private" tetap dikenali supaya akun
+  // lain tidak jatuh ke kode scope.
+  assert.equal(followFailureCode({ scopeFound: false, buttons: [], markers: profilePageMarkers('This profile is private') }), 'profile_private');
+  assert.equal(followFailureCode({ scopeFound: false, buttons: [], markers: profilePageMarkers('This account is private') }), 'profile_private');
+  // Pencocokan tidak peka huruf besar/kecil.
+  assert.equal(followFailureCode({ markers: profilePageMarkers('THIS ACCOUNT IS PRIVATE') }), 'profile_private');
+  // Halaman tidak tersedia punya kode sendiri, dan menang bila penanda lain ikut.
+  assert.equal(followFailureCode({ markers: profilePageMarkers("Sorry, this page isn't available.") }), 'profile_not_found');
+  assert.equal(followFailureCode({ markers: { privateProfile: true, unavailable: true } }), 'profile_not_found');
+  // Negatif: fragmen ini bisa muncul di bio, caption, atau sidebar profil
+  // publik. Body text adalah seluruh halaman, jadi fragmen tidak boleh
+  // memutuskan privasi; hasilnya tetap scope yang hilang.
+  for (const bio of [
+    'budi private account, DM for collab',
+    'follow to see their photos',
+    'private',
+  ]) {
+    assert.equal(followFailureCode({ scopeFound: false, buttons: [], markers: profilePageMarkers(bio) }), 'profile_scope_missing', bio);
+  }
+  // Tanpa penanda: scope yang hilang, bukan tebakan private.
+  assert.equal(followFailureCode({ scopeFound: false, buttons: [] }), 'profile_scope_missing');
+  assert.equal(followFailureCode(undefined), 'profile_scope_missing');
+  // Daftar wording tetap diekspor supaya varian baru cukup satu string, dan
+  // fragmen lama tidak boleh kembali.
+  assert.ok(PROFILE_PAGE_MARKERS.privateProfile.includes('this profile is private'));
+  assert.ok(PROFILE_PAGE_MARKERS.unavailable.includes("sorry, this page isn't available"));
+  assert.ok(!PROFILE_PAGE_MARKERS.privateProfile.includes('private account'));
+  assert.ok(!PROFILE_PAGE_MARKERS.privateProfile.includes('follow to see their photos'));
+  // Pelepasan tidak berubah bentuk: status tetap missing dan tidak ada target
+  // klik, jadi Follow tidak pernah diklik di profil private.
+  const snap = { scopeFound: false, buttons: [], markers: { privateProfile: true } };
+  assert.equal(followState(snap), 'missing');
+  assert.equal(pickFollow(snap.buttons), null);
+});
+
+test('klasifikasi sesi mati menang atas penanda profil private', () => {
+  const privateSnap = { scopeFound: false, buttons: [], markers: { privateProfile: true } };
+  // Sesi mati, checkpoint, dan captcha tetap menang: halaman login juga bisa
+  // memuat kata private, tapi tindakan yang benar adalah berhenti dan login.
+  assert.equal(actionFailureCode('session_expired', privateSnap), 'session_expired');
+  assert.equal(actionFailureCode('checkpoint', privateSnap), 'checkpoint');
+  assert.equal(actionFailureCode('captcha', privateSnap), 'captcha');
+  assert.equal(actionFailureCode('unknown', privateSnap), 'profile_private');
+  // Tanpa klasifikasi dan tanpa penanda tetap jujur: scope yang hilang.
+  assert.equal(actionFailureCode('unknown', { scopeFound: false, buttons: [] }), 'profile_scope_missing');
+});
+
+test('jalur like memakai resolver yang sama tanpa kehilangan prioritas', () => {
+  // readLikeSnapshot juga membawa markers: post akun private dialihkan ke gate
+  // profil, jadi kode private berlaku di jalur like juga.
+  assert.equal(actionFailureCode('unknown', { markers: { privateProfile: true } }), 'profile_private');
+  // Klasifikasi nyata tetap menang di jalur like.
+  assert.equal(actionFailureCode('checkpoint', { markers: { privateProfile: true } }), 'checkpoint');
+});
+
+test('pelepasan awal follow membawa kode stabil, bukan teks note', () => {
+  assert.deepEqual(earlyFollowOutcome('already'), {
+    ok: false,
+    already: true,
+    note: 'sudah follow sebelum order ini, tidak ada aksi',
+    code: 'already_following',
+  });
+  assert.deepEqual(earlyFollowOutcome('requested'), {
+    ok: false,
+    already: true,
+    note: 'permintaan follow sudah terkirim sebelumnya, tidak ada aksi',
+    code: 'follow_requested',
+  });
+  // State yang masih butuh aksi bukan urusan helper ini.
+  assert.equal(earlyFollowOutcome('follow'), null);
+  assert.equal(earlyFollowOutcome('missing'), null);
 });
 
 test('label follow bahasa Inggris dan Indonesia dikenali', () => {
