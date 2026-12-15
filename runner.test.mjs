@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -44,6 +44,17 @@ test('post tanpa shortcode dan segmen khusus Instagram ditolak', () => {
   assert.equal(parseTarget('https://www.instagram.com/accounts/login/'), null);
   assert.equal(parseTarget('https://www.instagram.com/stories/hujansegerareda/123456/'), null);
   assert.equal(parseTarget('https://www.instagram.com/reels/'), null);
+});
+
+test('parseTarget tidak melempar untuk URL kosong atau bukan string', () => {
+  for (const v of [undefined, null, '', '   ', 123]) {
+    assert.equal(parseTarget(v), null, `masukan ${JSON.stringify(v)}`);
+  }
+  // Nilai coercible tidak boleh lolos jadi target palsu lewat toString.
+  assert.equal(parseTarget(['https://www.instagram.com/hitam_20_00/']), null);
+  // URL sah tetap terbaca seperti sebelumnya.
+  assert.deepEqual(parseTarget('https://www.instagram.com/hitam_20_00/'), { type: 'profile', target: 'hitam_20_00' });
+  assert.deepEqual(parseTarget('https://www.instagram.com/p/Dg5sGwDhYhk/'), { type: 'post', target: 'Dg5sGwDhYhk' });
 });
 
 test('aksi harus cocok dengan tipe target', async () => {
@@ -324,6 +335,72 @@ test('jurnal kosong menghasilkan daftar kosong', () => {
   assert.deepEqual(parseJournalRecords('   \n  '), []);
 });
 
+test('record released membawa target dan target_type seperti executed', () => {
+  const rec = releaseRecord({
+    orderId: 3932628,
+    account: 'hujansegerareda1',
+    reason: 'profile_private',
+    target: 'bodhigoldsmith_',
+    targetType: 'profile',
+    ts: '2026-12-15T10:00:10.123Z',
+  });
+  assert.deepEqual(rec, {
+    ts: '2026-12-15T10:00:10.123Z',
+    order_id: 3932628,
+    account: 'hujansegerareda1',
+    target: 'bodhigoldsmith_',
+    target_type: 'profile',
+    state: 'released',
+    reason: 'profile_private',
+  });
+  // Urutan field sama dengan record executed, supaya baris jurnal mudah dibaca.
+  assert.deepEqual(Object.keys(rec), ['ts', 'order_id', 'account', 'target', 'target_type', 'state', 'reason']);
+});
+
+test('record released tanpa target tidak menulis field kosong', () => {
+  const rec = releaseRecord({ orderId: 2, account: 'a', reason: 'browser gagal', ts: '2026-12-15T10:00:11.000Z' });
+  assert.deepEqual(rec, {
+    ts: '2026-12-15T10:00:11.000Z',
+    order_id: 2,
+    account: 'a',
+    state: 'released',
+    reason: 'browser gagal',
+  });
+  assert.ok(!('target' in rec));
+  assert.ok(!('target_type' in rec));
+  // Target string kosong juga tidak menghasilkan field null atau kosong.
+  const kosong = releaseRecord({ orderId: 4, account: 'a', reason: 'x', target: '', targetType: 'profile', ts: '2026-12-15T10:00:12.000Z' });
+  assert.ok(!('target' in kosong));
+  assert.ok(!('target_type' in kosong));
+});
+
+test('record released terbaca kembali lewat journalLine', () => {
+  const rec = releaseRecord({
+    orderId: 3932628,
+    account: 'hujansegerareda1',
+    reason: 'profile_private',
+    target: 'bodhigoldsmith_',
+    targetType: 'profile',
+    ts: '2026-12-15T10:00:10.123Z',
+  });
+  assert.deepEqual(parseJournalRecords(journalLine(rec)), [rec]);
+  assert.equal(journalLine(rec), JSON.stringify(rec) + '\n');
+});
+
+test('record released untuk like membawa target_type post', () => {
+  const rec = releaseRecord({
+    orderId: 3,
+    account: 'a',
+    reason: 'profile_private',
+    target: 'Dg5sGwDhYhk',
+    targetType: 'post',
+    ts: '2026-12-15T10:00:13.000Z',
+  });
+  assert.equal(rec.target, 'Dg5sGwDhYhk');
+  assert.equal(rec.target_type, 'post');
+  assert.equal(rec.state, 'released');
+});
+
 test('backoff tumbuh eksponensial dan berhenti di batas', async () => {
   const { nextBackoff } = await import('./runner.mjs');
   assert.equal(nextBackoff(1, 90000, 600000), 90000);
@@ -361,4 +438,247 @@ test('rotasi log hanya menghapus run lama sesuai urutan nama', () => {
   assert.deepEqual(oldLogsToDelete(['run-20260101-000000.log'], 30), []);
   assert.deepEqual(oldLogsToDelete([], 30), []);
   assert.deepEqual(oldLogsToDelete(['notes.txt', 'run-x.log'], 0), []);
+});
+
+// ---------- Jendela konfirmasi ----------
+
+const NOW_CONFIRM = Date.parse('2026-12-15T15:53:41Z');
+
+test('jendela konfirmasi yang masih di depan valid', () => {
+  assert.equal(confirmWindowState({ state: 'waiting', until: '2026-12-15T16:10:00Z', now: NOW_CONFIRM }), 'valid');
+  // Tanpa until sama sekali berarti jendelanya belum terbaca, bukan valid.
+  assert.equal(confirmWindowState({ state: 'waiting', until: undefined, now: NOW_CONFIRM }), 'missing');
+});
+
+test('jendela konfirmasi yang sudah lewat kedaluwarsa', () => {
+  // Kasus terukur hari ini: tujuh akun tetap waiting dengan until lewat.
+  assert.equal(confirmWindowState({ state: 'waiting', until: '2026-12-15T15:50:29Z', now: NOW_CONFIRM }), 'expired');
+  // Batas tepat di detik yang sama sudah dianggap lewat.
+  assert.equal(confirmWindowState({ state: 'waiting', until: '2026-12-15T15:53:41Z', now: NOW_CONFIRM }), 'expired');
+});
+
+test('until kosong atau rusak tidak pernah dianggap valid', () => {
+  const input = { state: 'waiting', now: NOW_CONFIRM };
+  assert.equal(confirmWindowState({ ...input, until: undefined }), 'missing');
+  assert.equal(confirmWindowState({ ...input, until: null }), 'missing');
+  assert.equal(confirmWindowState({ ...input, until: '' }), 'missing');
+  assert.equal(confirmWindowState({ ...input, until: '   ' }), 'missing');
+  // Tanggal rusak diperlakukan sebagai lewat: arah aman adalah satu segarkan,
+  // bukan like ke post yang jendelanya tidak bisa dipastikan.
+  assert.equal(confirmWindowState({ ...input, until: 'bukan tanggal' }), 'expired');
+  assert.equal(confirmWindowState({ ...input, until: '2026-13-45T99:99:99Z' }), 'expired');
+});
+
+test('state lain tidak pernah disegarkan walau until sudah lewat', () => {
+  const lewat = { until: '2026-12-15T15:50:29Z', now: NOW_CONFIRM };
+  // confirmed dan checking bukan urusan jendela like, jadi tidak ada segarkan.
+  assert.equal(confirmWindowState({ state: 'confirmed', ...lewat }), 'valid');
+  assert.equal(confirmWindowState({ state: 'checking', ...lewat }), 'valid');
+  assert.equal(shouldRefreshConfirm({ state: 'confirmed', until: lewat.until }, 'expired', false), false);
+  assert.equal(shouldRefreshConfirm({ state: 'checking', until: lewat.until }, 'expired', false), false);
+  // Jendela valid tidak pernah disegarkan, jendela lewat hanya bila anggaran ada.
+  assert.equal(shouldRefreshConfirm({ state: 'waiting' }, 'valid', false), false);
+  assert.equal(shouldRefreshConfirm({ state: 'waiting' }, 'expired', false), true);
+  assert.equal(shouldRefreshConfirm({ state: 'waiting' }, 'expired', true), false);
+});
+
+test('confirmWindowState murni: jam tidak dibaca bila now diberikan', () => {
+  const input = { state: 'waiting', until: '2026-12-15T15:50:29Z', now: NOW_CONFIRM };
+  const first = confirmWindowState({ ...input });
+  assert.equal(first, 'expired');
+  // Penjaga: kalau helper membaca jam sendiri, panggilan ini akan melempar.
+  const asli = Date.now;
+  Date.now = () => { throw new Error('Date.now dipanggil di dalam helper'); };
+  try {
+    assert.equal(confirmWindowState({ ...input }), first);
+    assert.equal(confirmWindowState({ ...input }), first);
+  } finally {
+    Date.now = asli;
+  }
+});
+
+// Dunia palsu untuk settleConfirm: hanya endpoint confirm yang dijawab, tanpa
+// jaringan dan tanpa browser sungguhan. `goto` melempar supaya like gagal.
+function confirmWorld({ initial, onRefresh }) {
+  let row = initial;
+  const calls = { read: 0, post: 0, open: 0, goto: 0 };
+  const api = async (path) => {
+    if (path.startsWith('/accounts/confirm?post=1')) {
+      calls.post++;
+      const next = onRefresh(calls.post);
+      if (!next) throw Object.assign(new Error('post belum tersedia'), { code: 'confirm_unavailable' });
+      row = next;
+      return { accounts: [row] };
+    }
+    calls.read++;
+    return { accounts: [row] };
+  };
+  const browser = {
+    open: async () => {
+      calls.open++;
+      return { goto: async () => { calls.goto++; throw new Error('halaman post mati'); } };
+    },
+    close: async () => {},
+  };
+  return { api, browser, calls };
+}
+
+test('like gagal setelah segarkan tidak memakai anggaran kedua di proses yang sama', async () => {
+  const username = 'ujicoba-segarkan';
+  const world = confirmWorld({
+    initial: { username, state: 'waiting', post_url: 'https://www.instagram.com/p/CC6wz1HHoF0/', until: '2026-12-15T15:50:29Z' },
+    onRefresh: () => ({ username, state: 'waiting', post_url: 'https://www.instagram.com/p/Baru123/', until: '2026-12-15T17:30:00Z' }),
+  });
+  let clock = Date.parse('2026-12-15T16:00:00Z');
+  const now = () => clock;
+  // Like gagal: goto melempar, jadi settleConfirm melempar. prepareAccount yang
+  // menangkapnya di run sungguhan. Anggaran segarkan harus tetap terpakai.
+  await assert.rejects(() => settleConfirm({ api: world.api, browser: world.browser, username, now }));
+  assert.equal(world.calls.post, 1);
+  assert.equal(world.calls.goto, 1);
+  assert.equal(confirmRefreshUsed.has(username), true);
+  // Jendela baru ikut lewat tanpa like, lalu putaran berikutnya di proses yang
+  // sama tidak boleh menyegarkan lagi walau jendelanya sudah lewat.
+  clock = Date.parse('2026-12-15T18:00:00Z');
+  const info = await settleConfirm({ api: world.api, browser: world.browser, username, now });
+  assert.equal(world.calls.post, 1);
+  assert.equal(world.calls.goto, 1);
+  assert.equal(info.state, 'waiting');
+  confirmRefreshUsed.delete(username);
+});
+
+test('segarkan tanpa post_url tidak memicu like', async () => {
+  const username = 'ujicoba-tanpa-post';
+  const world = confirmWorld({
+    initial: { username, state: 'waiting', post_url: 'https://www.instagram.com/p/CC6wz1HHoF0/', until: '2026-12-15T15:50:29Z' },
+    // Server membalas waiting tapi tanpa post yang bisa di-like.
+    onRefresh: () => ({ username, state: 'waiting', post_url: '', until: '2026-12-15T17:30:00Z' }),
+  });
+  const info = await settleConfirm({
+    api: world.api,
+    browser: world.browser,
+    username,
+    now: () => Date.parse('2026-12-15T16:00:00Z'),
+  });
+  assert.equal(world.calls.post, 1);
+  assert.equal(world.calls.open, 0);
+  assert.equal(world.calls.goto, 0);
+  assert.equal(info.state, 'waiting');
+  confirmRefreshUsed.delete(username);
+});
+
+// ---------- Form login ----------
+
+test('bukti form login menang atas sinyal lain', () => {
+  // Halaman login bisa memuat teks captcha, challenge, dan batas laju sekaligus.
+  // Sesi mati tetap harus menang supaya run berhenti dengan instruksi --login,
+  // bukan melepas order sebagai kegagalan biasa.
+  const evidence = {
+    hasLoginForm: true,
+    url: 'https://www.instagram.com/challenge/xyz/',
+    bodyText: 'captcha recaptcha suspicious unusual activity verify your identity try again later',
+    hasChallengeText: true,
+  };
+  assert.equal(classifyFailure(evidence), 'session_expired');
+  assert.equal(classifyFailure({ hasLoginForm: true, url: 'https://www.instagram.com/auth_platform/recaptcha/xyz/' }), 'session_expired');
+  assert.equal(classifyFailure({ hasLoginForm: true }), 'session_expired');
+});
+
+test('daftar selector login memuat nama field lama dan baru', () => {
+  for (const sel of ['input[name="username"]', 'input[name="email"]', 'input[name="pass"]', 'input[name="password"]', 'input[type="password"]']) {
+    assert.ok(LOGIN_FORM_SELECTORS.includes(sel), `selector ${sel} hilang`);
+  }
+});
+
+test('halaman biasa tanpa form, challenge, atau batas laju tetap unknown', () => {
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/p/Dg5sGwDhYhk/', bodyText: 'komentar suka bagikan' }), 'unknown');
+  assert.equal(classifyFailure({}), 'unknown');
+});
+
+// DOM palsu: hanya selector yang disebut yang cocok, sisanya null.
+function domWith(fields, bodyText = '') {
+  return {
+    body: { innerText: bodyText },
+    querySelector: (sel) => (fields.includes(sel) ? { nodeName: 'INPUT' } : null),
+  };
+}
+
+// Halaman palsu yang benar-benar menjalankan fungsi page-side milik runner
+// dengan global document di atas, tanpa browser dan tanpa jaringan.
+function evidencePage(fields, { url = 'https://www.instagram.com/auth_platform/recaptcha/abc/', bodyText = '' } = {}) {
+  return {
+    url: () => url,
+    evaluate: async (fn, arg) => fn(arg),
+  };
+}
+
+async function withDom(fields, fn, bodyText = '') {
+  const asli = globalThis.document;
+  globalThis.document = domWith(fields, bodyText);
+  try {
+    return await fn();
+  } finally {
+    globalThis.document = asli;
+  }
+}
+
+test('halaman login hidup dengan field email dan pass terbaca sebagai form login', async () => {
+  // Markup produksi hari ini: input[name="email"] dan input[name="pass"], bukan
+  // username/password. Dulu keduanya tidak dikenali sehingga hasLoginForm selalu
+  // false dan sesi mati bisa lolos sebagai unknown.
+  const evidence = await withDom(['input[name="email"]', 'input[name="pass"]'], () =>
+    gatherFailureEvidence(evidencePage(['input[name="email"]', 'input[name="pass"]'])));
+  assert.equal(evidence.hasLoginForm, true);
+  // URL recaptcha dengan teks captcha pun tetap sesi mati, bukan captcha.
+  assert.equal(classifyFailure(evidence), 'session_expired');
+});
+
+test('halaman login markup lama tetap terbaca', async () => {
+  const evidence = await withDom(['input[name="username"]'], () => gatherFailureEvidence(evidencePage(['input[name="username"]'])));
+  assert.equal(evidence.hasLoginForm, true);
+  assert.equal(classifyFailure(evidence), 'session_expired');
+});
+
+test('halaman tanpa field login tidak menyatakan form login', async () => {
+  const evidence = await withDom([], () => gatherFailureEvidence(evidencePage([], { url: 'https://www.instagram.com/p/abc/' })));
+  assert.equal(evidence.hasLoginForm, false);
+  assert.equal(classifyFailure(evidence), 'unknown');
+});
+
+test('URL auth_platform tanpa teks apa pun terdeteksi sesi mati', () => {
+  // Interstitial recaptcha setelah submit login: body kosong karena captcha
+  // dirender di iframe atau canvas, tidak ada input login. URL satu-satunya
+  // sinyal yang tersisa.
+  assert.equal(classifyFailure({
+    url: 'https://www.instagram.com/auth_platform/recaptcha/?apc=abc',
+    bodyText: '',
+    hasLoginForm: false,
+  }), 'session_expired');
+});
+
+test('URL auth_platform menang atas kata captcha di body', () => {
+  // Presedensi lama dipertahankan: sesi mati paling awal.
+  assert.equal(classifyFailure({
+    url: 'https://www.instagram.com/auth_platform/recaptcha/?apc=abc',
+    bodyText: 'captcha recaptcha hcaptcha',
+    hasLoginForm: false,
+  }), 'session_expired');
+});
+
+test('profil normal dengan body bersih tetap unknown', () => {
+  assert.equal(classifyFailure({
+    url: 'https://www.instagram.com/hitam_20_00/',
+    bodyText: 'posts followers following',
+    hasLoginForm: false,
+  }), 'unknown');
+});
+
+test('kegagalan setelah klik di halaman auth_platform membawa code session_expired', async () => {
+  const url = 'https://www.instagram.com/auth_platform/recaptcha/?apc=abc';
+  const r = await withDom([], () => postActionFailure(evidencePage([], { url }), 'tombol Like tidak ditemukan'));
+  assert.equal(r.ok, false);
+  // Dulu code tidak terpasang karena klasifikasinya unknown, sehingga run
+  // melepas order. Sekarang code ini masuk daftar penghenti run.
+  assert.equal(r.code, 'session_expired');
+  assert.equal(['session_expired', 'checkpoint', 'captcha'].includes(r.code), true);
 });

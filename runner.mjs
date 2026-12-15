@@ -233,6 +233,22 @@ export function parseJournalRecords(text) {
   return records;
 }
 
+// Bentuk record `released` mengikuti record `executed` supaya order yang
+// dilepas tetap bisa dilacak ke profil atau post penyebabnya. Tanpa target,
+// kedua field dihilangkan seluruhnya, bukan diisi null atau string kosong,
+// supaya pemanggil lama tidak menulis field yang tidak berarti. Murni: jam
+// hanya dipakai bila pemanggil tidak memberi `ts`, dan tidak menyentuh disk.
+export function releaseRecord({ orderId, account, reason, target, targetType, ts = new Date().toISOString() }) {
+  const rec = { ts, order_id: orderId, account };
+  if (target && targetType) {
+    rec.target = target;
+    rec.target_type = targetType;
+  }
+  rec.state = 'released';
+  rec.reason = reason;
+  return rec;
+}
+
 let journalWriteFailed = false;
 
 // Tulis satu baris jurnal. Kegagalan hanya dicatat sekali, supaya disk penuh
@@ -290,6 +306,41 @@ async function readConfirm(api, username) {
   return (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase()) || null;
 }
 
+// Jendela like pada post konfirmasi. Server TIDAK membuang state `waiting`
+// setelah `until` lewat (terukur: tujuh akun masih `waiting` menit-menit setelah
+// batasnya), jadi keputusan "masih boleh like" harus dibuat di runner. Murni:
+// jam hanya dibaca dari `now`, tidak ada Date.now di dalam.
+//   valid   : state bukan waiting, atau `until` terurai dan masih di depan.
+//   expired : `until` terurai tapi sudah lewat, atau tidak terurai. Tanggal
+//             rusak sengaja dianggap lewat: arah aman adalah mencoba segarkan
+//             sekali, bukan me-like post yang mungkin sudah mati.
+//   missing : `until` tidak diisi sama sekali, jadi belum ada jendela terbaca.
+//             Keduanya bukan `valid`, jadi like tidak dikirim.
+export function confirmWindowState({ state, until, now }) {
+  if (state === 'confirmed' || state === 'checking') return 'valid';
+  if (until === undefined || until === null || String(until).trim() === '') return 'missing';
+  const at = Date.parse(until);
+  if (Number.isNaN(at)) return 'expired';
+  return at > now ? 'valid' : 'expired';
+}
+
+// Kirim permintaan post konfirmasi sekali dan kembalikan baris akun terbaru.
+// `confirm_unavailable` berarti server belum punya post: catat lalu lanjut,
+// jangan melempar, supaya akun tetap menunggu order like pertama sebagai ujian.
+async function requestConfirmPost(api, username) {
+  try {
+    const d = await api(`/accounts/confirm?post=1&usernames=${encodeURIComponent(username)}`);
+    return (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase()) || null;
+  } catch (e) {
+    if (e.code !== 'confirm_unavailable') {
+      log(`Minta post konfirmasi @${username} gagal: ${e.code || ''} ${e.message}`);
+    } else {
+      log(`Post konfirmasi @${username} belum tersedia dari server (confirm_unavailable).`);
+    }
+    return null;
+  }
+}
+
 // Follow hanya untuk akun yang sudah terkonfirmasi. Like pertama adalah ujiannya.
 export function canTakeFollow(confirm) {
   return !!confirm && confirm.state === 'confirmed';
@@ -315,24 +366,33 @@ async function waitConfirmSettled(api, username, tries = 20, delayMs = 30000) {
 // berikutnya tidak me-like post yang sama berulang kali.
 const likedConfirmPosts = new Set();
 
+// Anggaran segarkan jendela konfirmasi: satu per akun per proses. Disimpan
+// terpisah dari likedConfirmPosts karena set itu hanya menandai post yang sudah
+// di-like, sedangkan anggaran ini harus tetap terpakai walau like-nya gagal
+// atau browser mati sebelum like dikirim. Tidak pernah di-reset di proses ini.
+export const confirmRefreshUsed = new Map();
+
+// Boleh disegarkan hanya bila state `waiting`, jendelanya sudah lewat atau
+// kosong, dan anggaran proses ini belum dipakai. `confirmed`/`checking` tidak
+// pernah disegarkan, dan jendela yang masih valid tidak pernah disegarkan.
+export function shouldRefreshConfirm(info, state, alreadyUsed) {
+  if (alreadyUsed) return false;
+  if (!info || info.state !== 'waiting') return false;
+  return state === 'expired' || state === 'missing';
+}
+
 // Kerjakan bagian konfirmasi yang tidak butuh order: tunggu pemeriksaan like
 // atau like post pemberian server. Kalau server tidak punya post, akun tetap
 // menunggu order like pertama sebagai ujian.
-async function settleConfirm({ api, browser, username }) {
+export async function settleConfirm({ api, browser, username, now = () => Date.now() }) {
   let info = await readConfirm(api, username);
   if (!info) return null;
+  const key = String(username).toLowerCase();
   // Saat tidak ada order like, dokumen PR.SOCIAL menyuruh meminta post
   // konfirmasi dengan post=1. confirm_unavailable berarti server belum punya post.
   if (info.state === 'none' || info.state === 'failed') {
-    try {
-      const d = await api(`/accounts/confirm?post=1&usernames=${encodeURIComponent(username)}`);
-      const row = (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase());
-      if (row) info = row;
-    } catch (e) {
-      if (e.code !== 'confirm_unavailable') {
-        log(`Minta post konfirmasi @${username} gagal: ${e.code || ''} ${e.message}`);
-      }
-    }
+    const row = await requestConfirmPost(api, username);
+    if (row) info = row;
   }
   if (info.state === 'checking') {
     const waitMs = (info.retry_after ? info.retry_after * 1000 : 60000) + 3000;
@@ -340,16 +400,50 @@ async function settleConfirm({ api, browser, username }) {
     await sleep(waitMs);
     info = await readConfirm(api, username);
   }
-  if (info && info.state === 'waiting' && info.post_url && !likedConfirmPosts.has(info.post_url)) {
+  // Jendela yang sudah lewat disegarkan sekali per proses, lalu like langsung
+  // dicoba di pemanggilan yang sama. Jendela baru yang dibuka tanpa like akan
+  // hangus 30 menit kemudian dan akun tertahan `waiting` lagi, jadi segarkan
+  // tanpa niat like hanya membuang jatah server.
+  let windowState = info ? confirmWindowState({ state: info.state, until: info.until, now: now() }) : 'missing';
+  if (shouldRefreshConfirm(info, windowState, confirmRefreshUsed.has(key))) {
+    // Anggaran dipakai SEBELUM request: kalau like nanti gagal, browser mati,
+    // atau server membalas jendela yang lewat lagi, proses ini tidak mencoba
+    // segarkan kedua kalinya.
+    confirmRefreshUsed.set(key, Date.now());
+    log(`Jendela konfirmasi @${username} sudah lewat (${info.until || 'tanpa until'}). Minta post baru sekali.`);
+    const row = await requestConfirmPost(api, username);
+    if (row) info = row;
+    if (info && info.state === 'waiting' && info.post_url) {
+      windowState = confirmWindowState({ state: info.state, until: info.until, now: now() });
+      if (windowState === 'valid') {
+        log(`@${username} dapat jendela konfirmasi baru sampai ${info.until || 'tanpa batas'}.`);
+      } else {
+        log(`Segarkan konfirmasi @${username} gagal: server masih memberi jendela lewat (${info.until || 'tanpa until'}). Like dilewati.`);
+      }
+    } else {
+      windowState = 'missing';
+      log(`Segarkan konfirmasi @${username} gagal: server belum memberi post jendela baru. Like dilewati.`);
+    }
+  } else if (info && info.state === 'waiting' && windowState === 'expired') {
+    log(`Post konfirmasi @${username} sudah lewat batas waktu (${info.until}). Anggaran segarkan proses ini sudah dipakai, like dilewati.`);
+  }
+  // Like hanya untuk jendela yang masih valid. Jendela lewat, kosong, atau
+  // hasil segarkan yang tidak terpakai tidak boleh memicu klik apa pun.
+  if (info && info.state === 'waiting' && info.post_url && windowState === 'valid' && !likedConfirmPosts.has(info.post_url)) {
     const target = parseTarget(info.post_url);
-    const until = info.until ? Date.parse(info.until) : null;
     if (!target || target.type !== 'post') {
       log(`Post konfirmasi @${username} tidak dikenali (${info.post_url}).`);
-    } else if (until !== null && until <= Date.now()) {
-      log(`Post konfirmasi @${username} sudah lewat batas waktu (${info.until}).`);
     } else {
       log(`@${username} dapat post konfirmasi: like ${info.post_url}${info.until ? ` sebelum ${info.until}` : ''}.`);
-      const page = await browser.open();
+      let page;
+      try {
+        page = await browser.open();
+      } catch (e) {
+        // Halaman gagal dibuka sebelum like: jendela ini terpakai jatah segarkan
+        // dan tidak akan disegarkan lagi di proses ini. Catat supaya terlihat.
+        log(`Jendela konfirmasi @${username} terbuka tetapi tidak terpakai: browser gagal dibuka (${String(e.message).split('\n')[0]}).`);
+        return info;
+      }
       let r;
       try {
         r = await doLike(page, target.target);
@@ -372,6 +466,10 @@ async function settleConfirm({ api, browser, username }) {
 
 // URL PR.SOCIAL menunjuk ke profil/post Instagram. Kembalikan {type, target}.
 export function parseTarget(url) {
+  // Baris server yang rusak bisa mengirim undefined, angka, atau string kosong.
+  // Tolak di depan supaya pemanggil selalu mendapat null, bukan lemparan, dan
+  // nilai coercible (array, objek) tidak lolos jadi target palsu.
+  if (typeof url !== 'string' || !url.trim()) return null;
   let u;
   try {
     u = new URL(url);
@@ -421,13 +519,33 @@ async function ensureLoggedIn(page) {
   });
 }
 
+// Field form login yang dipakai Instagram. Markup produksi hari ini memakai
+// `email` dan `pass` (terukur pada percobaan login yang mendarat di
+// /auth_platform/recaptcha/), sedangkan markup lama memakai `username` dan
+// `password`. Daftar ini satu-satunya tempat menambah nama field: penambahannya
+// cukup satu string, bukan cabang baru di pengumpul bukti.
+export const LOGIN_FORM_SELECTORS = [
+  'input[name="username"]',
+  'input[name="email"]',
+  'input[name="pass"]',
+  'input[name="password"]',
+  'input[type="password"]',
+];
+
 // Klasifikasi kegagalan dari bukti teks halaman. Urutan penting: sesi mati
 // menang paling awal, karena tampilannya mirip checkpoint dan captcha.
 export function classifyFailure(evidence) {
   const { url = '', bodyText = '', hasLoginForm = false, hasChallengeText = false } = evidence || {};
   const u = String(url || '');
   const body = String(bodyText || '');
-  if (u.includes('/accounts/login') || u.includes('/emailsignup') || hasLoginForm) return 'session_expired';
+  // `/auth_platform/` adalah interstitial setelah submit form login (recaptcha).
+  // Body halaman itu kosong karena captcha dirender di dalam iframe atau canvas
+  // dan tidak ada input login sama sekali, jadi pengklasifikasi berbasis teks
+  // tidak punya apa pun untuk dibaca dan dulu jatuh ke unknown. Akibatnya
+  // postActionFailure tidak memasang code dan order dilepas, bukan run berhenti.
+  // URL satu-satunya sinyal andal di halaman itu: akun tidak bisa beraksi dan
+  // butuh login manual. hasLoginForm tetap sinyal kedua yang berdiri sendiri.
+  if (u.includes('/accounts/login') || u.includes('/emailsignup') || u.includes('/auth_platform/') || hasLoginForm) return 'session_expired';
   if (u.includes('/challenge') || hasChallengeText || /suspicious|unusual activity|verify your identity/i.test(body)) return 'checkpoint';
   if (/captcha|recaptcha|hcaptcha/i.test(body)) return 'captcha';
   if (/try again later|temporarily blocked|action blocked/i.test(body)) return 'rate_limited';
@@ -436,18 +554,20 @@ export function classifyFailure(evidence) {
 
 // Ambil bukti teks halaman saat tombol tidak ditemukan. Gagal baca dibiarkan
 // kosong supaya klasifikasinya jatuh ke unknown, bukan mematikan run.
-async function gatherFailureEvidence(page) {
+// Halaman hanya melaporkan field login mana yang cocok; keputusan "ini form
+// login" tetap di sini dan di classifyFailure.
+export async function gatherFailureEvidence(page) {
   let url = '';
   try { url = page.url(); } catch { /* abaikan */ }
   let bodyText = '';
   let hasLoginForm = false;
   try {
-    const data = await page.evaluate(() => ({
+    const data = await page.evaluate((selectors) => ({
       bodyText: (document.body ? document.body.innerText || '' : '').slice(0, 4000),
-      hasLoginForm: !!document.querySelector('input[name="username"]'),
-    }));
+      loginField: selectors.find((sel) => !!document.querySelector(sel)) || '',
+    }), LOGIN_FORM_SELECTORS);
     bodyText = (data && data.bodyText) || '';
-    hasLoginForm = !!(data && data.hasLoginForm);
+    hasLoginForm = !!(data && data.loginField);
   } catch { /* abaikan */ }
   return {
     url,
@@ -463,7 +583,7 @@ async function gatherFailureEvidence(page) {
 // jadi sesi yang mati tengah klik terus melepas order sampai akun di-rest
 // server. Klasifikasinya diambil sekali di sini supaya jalur ini tidak punya
 // regex kedua.
-async function postActionFailure(page, note) {
+export async function postActionFailure(page, note) {
   const classified = classifyFailure(await gatherFailureEvidence(page));
   // Hanya klasifikasi yang jelas yang ikut sebagai code. 'unknown' berarti
   // status aksi memang tidak bisa dipastikan: ordernya dilepas dan run lanjut,
@@ -1193,9 +1313,17 @@ async function main() {
 
     // Lepas order ke server lalu catat pelepasan di jurnal, supaya riwayat
     // order tidak menggantung hanya karena proses berhenti di tengah jalan.
-    async function ignoreOrder(orderId, accountName, reason) {
+    // Target ikut dicatat bila pemanggil punya hasil parseTarget, supaya
+    // record released tidak kehilangan profil/post penyebabnya.
+    async function ignoreOrder(orderId, accountName, reason, target) {
       await api(`/ignore?order_id=${orderId}&account_identity=${encodeURIComponent(accountName)}`).catch(() => {});
-      appendJournal({ ts: new Date().toISOString(), order_id: orderId, account: accountName, state: 'released', reason });
+      appendJournal(releaseRecord({
+        orderId,
+        account: accountName,
+        reason,
+        target: target && target.target,
+        targetType: target && target.type,
+      }));
     }
 
     // Mode batch (direkomendasikan dokumen): satu panggilan /getOrders mengambil
@@ -1242,23 +1370,30 @@ async function main() {
             // Batch sudah diambil sekaligus: lepas sisa order yang belum
             // dikerjakan, jangan biarkan tertahan sampai TTL server.
             for (const rest of issued.slice(oi)) {
-              await ignoreOrder(rest.order_id, rest.account, 'batas order tercapai');
+              const restTarget = parseTarget(rest.url);
+              // Sama seperti jalur single: URL yang tidak dikenali tidak punya
+              // target sah, jadi URL mentahnya tetap dicetak supaya baris
+              // server yang rusak terlihat walau jurnal tidak bisa menyebutnya.
+              if (!restTarget) log(`Order #${rest.order_id}: URL tidak dikenali (${rest.url}). Lepas.`);
+              await ignoreOrder(rest.order_id, rest.account, 'batas order tercapai', restTarget);
               skipped++;
             }
             break;
           }
+          // Target dibaca sebelum cek akun: order yang dilepas karena akunnya
+          // tidak cocok tetap harus menyebut profil/post penyebabnya di jurnal.
+          const target = parseTarget(order.url);
           // Hanya kerjakan order untuk akun yang benar-benar login di browser ini.
           if (order.account.toLowerCase() !== sessionUser.toLowerCase()) {
             log(`Order #${order.order_id} untuk @${order.account}, bukan @${sessionUser}. Lepas.`);
-            await ignoreOrder(order.order_id, order.account, 'akun tidak cocok');
+            await ignoreOrder(order.order_id, order.account, 'akun tidak cocok', target);
             skipped++;
             continue;
           }
-          const target = parseTarget(order.url);
           const mismatch = actionFitsTarget(service.action, target);
           if (mismatch) {
             log(`Order #${order.order_id}: ${mismatch}. Lepas.`);
-            await ignoreOrder(order.order_id, order.account, mismatch);
+            await ignoreOrder(order.order_id, order.account, mismatch, target);
             skipped++;
             continue;
           }
@@ -1274,7 +1409,7 @@ async function main() {
           } catch (e) {
             log(`Browser gagal: ${String(e.message).split('\n')[0]}. Lepas order #${order.order_id}.`);
             await browser.close();
-            await ignoreOrder(order.order_id, order.account, 'browser gagal');
+            await ignoreOrder(order.order_id, order.account, 'browser gagal', target);
             skipped++;
             await sleep(20000);
             continue;
@@ -1290,7 +1425,7 @@ async function main() {
             // Kode ikut dicetak: catatan saja tidak cukup untuk membedakan
             // profil private, halaman hilang, dan scope yang berubah.
             log(`${tag}: ${result.code ? `[${result.code}] ` : ''}${result.note}. Order #${order.order_id} dilepas tanpa dilaporkan.`);
-            await ignoreOrder(order.order_id, order.account, result.code || result.note || 'aksi gagal');
+            await ignoreOrder(order.order_id, order.account, result.code || result.note || 'aksi gagal', target);
             skipped++;
             continue;
           }
@@ -1458,7 +1593,7 @@ async function main() {
             const mismatch = actionFitsTarget(service.action, target);
             if (mismatch) {
               log(`Order #${order.id}: ${mismatch} (${order.url}). Lewati dan lepas.`);
-              await ignoreOrder(order.id, account.username, mismatch);
+              await ignoreOrder(order.id, account.username, mismatch, target);
               skipped++;
               continue;
             }
@@ -1475,7 +1610,7 @@ async function main() {
             } catch (e) {
               log(`Browser gagal: ${String(e.message).split('\n')[0]}. Order #${order.id} dilepas, runner lanjut.`);
               await browser.close();
-              await ignoreOrder(order.id, account.username, 'browser gagal');
+              await ignoreOrder(order.id, account.username, 'browser gagal', target);
               skipped++;
               await sleep(20000);
               continue;
@@ -1490,7 +1625,7 @@ async function main() {
               const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
               // Kode ikut dicetak, sama seperti jalur batch di atas.
               log(`${tag}: ${result.code ? `[${result.code}] ` : ''}${result.note}. Order #${order.id} dilepas tanpa dilaporkan.`);
-              await ignoreOrder(order.id, account.username, result.code || result.note || 'aksi gagal');
+              await ignoreOrder(order.id, account.username, result.code || result.note || 'aksi gagal', target);
               skipped++;
               if (!result.already) await sleep(15000);
               continue;
