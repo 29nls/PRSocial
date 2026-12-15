@@ -452,91 +452,311 @@ async function gatherFailureEvidence(page) {
   };
 }
 
+// Kegagalan sesudah klik. Sinyal sesi mati, checkpoint, captcha, atau batas
+// laju bisa muncul tepat setelah tombol diklik, dan dulu jalur ini melaporkan
+// gagal biasa tanpa code: pemeriksa run hanya menghentikan run untuk code itu,
+// jadi sesi yang mati tengah klik terus melepas order sampai akun di-rest
+// server. Klasifikasinya diambil sekali di sini supaya jalur ini tidak punya
+// regex kedua.
+async function postActionFailure(page, note) {
+  const classified = classifyFailure(await gatherFailureEvidence(page));
+  // Hanya klasifikasi yang jelas yang ikut sebagai code. 'unknown' berarti
+  // status aksi memang tidak bisa dipastikan: ordernya dilepas dan run lanjut,
+  // jadi hasilnya tetap tanpa code.
+  if (classified === 'unknown') return { ok: false, note };
+  return { ok: false, note, code: classified };
+}
+
+// ---------- Deteksi status follow/like ----------
+
+// Instagram melokalkan label tombolnya, dan akun target di layanan ini banyak
+// orang Indonesia. Halaman berbahasa Indonesia menampilkan Ikuti/Mengikuti/
+// Diminta dan Suka/Batal suka. Dulu label itu tidak dikenal, tombolnya terbaca
+// 'missing', order dilepas sebagai private_or_missing, dan refusal menumpuk
+// sampai akun di-rest server. Pencocokan memakai awalan (prefix), bukan sama
+// persis, karena textContent tombol ikut memuat nama ikonnya, misalnya
+// "FollowingDown chevron icon". Spanyol dan Portugis ikut didaftarkan karena
+// tambahannya cuma satu string per label dan halaman bisa tampil dalam bahasa
+// apa pun.
+export const FOLLOW_LABELS = {
+  already: ['following', 'mengikuti', 'siguiendo', 'seguindo'],
+  requested: ['requested', 'diminta', 'solicitado'],
+  follow: ['follow', 'ikuti', 'seguir'],
+};
+export const LIKE_LABELS = {
+  already: ['unlike', 'batal suka', 'tidak suka', 'ya no me gusta'],
+  like: ['like', 'suka', 'me gusta'],
+};
+
+function labelMatch(labels, value) {
+  const text = String(value || '').trim().toLowerCase();
+  return !!text && labels.some((label) => text.startsWith(label));
+}
+
+// Status follow dari satu snapshot tombol. Hanya tombol di dalam header profil
+// yang dihitung, karena tombol di luar header bisa milik akun rekomendasi
+// (carousel "Suggested for you"); dulu satu tombol "Following" di sana membuat
+// profil yang belum di-follow terbaca 'already' dan ordernya dilepas tanpa
+// aksi. scopeFound false berarti container header tidak ada: tidak ada tombol
+// yang boleh menyatakan status apa pun, dan tidak ada fallback ke seluruh
+// halaman. Tanpa itu, tombol Follow pertama di halaman (akun rekomendasi)
+// dipakai sebagai dasar aksi, yaitu follow ke akun orang lain.
+export function followState(snapshot) {
+  const buttons = Array.isArray(snapshot && snapshot.buttons) ? snapshot.buttons : [];
+  if (snapshot && snapshot.scopeFound === false) return 'missing';
+  const stateOf = (b) => {
+    if (!b) return null;
+    if (labelMatch(FOLLOW_LABELS.already, b.text) || labelMatch(FOLLOW_LABELS.already, b.ariaLabel)) return 'already';
+    if (labelMatch(FOLLOW_LABELS.requested, b.text) || labelMatch(FOLLOW_LABELS.requested, b.ariaLabel)) return 'requested';
+    if (labelMatch(FOLLOW_LABELS.follow, b.text) || labelMatch(FOLLOW_LABELS.follow, b.ariaLabel)) return 'follow';
+    return null;
+  };
+  // Penanda scope dari kolektor adalah inScope; fixture/snapshot lama memakai
+  // inHeader. Keduanya berarti tombol itu ada di dalam container target.
+  const inHeader = buttons.filter((b) => b && (b.inHeader === true || b.inScope === true));
+  for (const state of ['already', 'requested', 'follow']) {
+    if (inHeader.some((b) => stateOf(b) === state)) return state;
+  }
+  // 'requested' dipetakan ke hasil yang sama seperti 'already' oleh pemanggil:
+  // permintaan follow ke akun private bukan follow yang selesai.
+  return 'missing';
+}
+
+// Status like dari satu snapshot tombol. Hanya tombol di dalam artikel post itu
+// sendiri yang boleh menyatakan status. Di luar itu ada tombol suka komentar
+// dan post rekomendasi; dulu salah satunya terbaca sebagai status post target,
+// sehingga post yang sudah di-like terbaca belum, lalu di-unlike. scopeFound
+// false berarti artikel tidak ada: statusnya 'missing' tanpa fallback ke
+// seluruh halaman, supaya tombol suka komentar tidak dijadikan target.
+export function likeState(snapshot) {
+  const buttons = Array.isArray(snapshot && snapshot.buttons) ? snapshot.buttons : [];
+  if (snapshot && snapshot.scopeFound === false) return 'missing';
+  const stateOf = (b) => {
+    if (!b) return null;
+    if (b.pressed === true) return 'already';
+    if (labelMatch(LIKE_LABELS.already, b.ariaLabel)) return 'already';
+    if (labelMatch(LIKE_LABELS.like, b.ariaLabel)) return 'like';
+    return null;
+  };
+  const inArticle = buttons.filter((b) => b && (b.inArticle === true || b.inScope === true));
+  if (inArticle.some((b) => stateOf(b) === 'already')) return 'already';
+  if (inArticle.some((b) => stateOf(b) === 'like')) return 'like';
+  return 'missing';
+}
+
+// Tombol yang benar-benar diklik. Scope-nya sama dengan state di atas, jadi
+// urutan DOM tidak lagi menentukan: dulu buttons.find() bisa mengambil tombol
+// akun rekomendasi atau tombol suka komentar. Tidak ada fallback ke luar
+// scope: kalau tidak ada tombol yang layak di dalam scope, hasilnya null dan
+// pemanggil memakai jalur gagal. Tidak bertindak masih bisa diulang, klik ke
+// objek yang salah tidak bisa dibatalkan.
+export function pickFollow(buttons) {
+  const list = Array.isArray(buttons) ? buttons : [];
+  const usable = (b) => !!b && (labelMatch(FOLLOW_LABELS.follow, b.text) || labelMatch(FOLLOW_LABELS.follow, b.ariaLabel));
+  return list.find((b) => (b.inHeader === true || b.inScope === true) && usable(b)) || null;
+}
+
+export function pickLike(buttons) {
+  const list = Array.isArray(buttons) ? buttons : [];
+  // Tombol yang sudah 'pressed' tidak pernah diklik: mengkliknya justru
+  // melepas like.
+  const usable = (b) => !!b && b.pressed !== true && labelMatch(LIKE_LABELS.like, b.ariaLabel);
+  return list.find((b) => (b.inArticle === true || b.inScope === true) && usable(b)) || null;
+}
+
+// Kolektor data tombol. Sisi halaman TIDAK memutuskan label apa pun: semua
+// button/div[role="button"] di dalam container scope dikumpulkan apa adanya,
+// lalu followState/likeState/pickFollow/pickLike yang mencocokkan label di
+// sisi Node lewat labelMatch. Dulu aturan trim+lowercase+awalan ditulis ulang
+// di sini, jadi mengubah labelMatch di satu sisi diam diam menyimpang dari
+// sisi lain. Daftar dibatasi 40 elemen supaya penanda indeks tetap kecil.
+async function collectScope(page, { rootSelector, attr, readPressed, skipCommentList }) {
+  return page.evaluate(({ rootSelector, attr, readPressed, skipCommentList }) => {
+    const ariaOf = (el) => {
+      const own = el.getAttribute('aria-label');
+      if (own) return own;
+      const svg = el.querySelector('svg[aria-label]');
+      return svg ? svg.getAttribute('aria-label') || '' : '';
+    };
+    // Penanda snapshot sebelumnya dibuang supaya klik tidak mengenai tombol
+    // yang sudah tidak ada di daftar yang baru.
+    for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr);
+    const root = document.querySelector(rootSelector);
+    if (!root) return { scopeFound: false, buttons: [] };
+    const nodes = [...root.querySelectorAll('button, div[role="button"]')]
+      .filter((el) => !(skipCommentList && el.closest('ul')))
+      .slice(0, 40);
+    return {
+      scopeFound: true,
+      buttons: nodes.map((el, index) => {
+        el.setAttribute(attr, String(index));
+        const pressed = readPressed ? el.closest('[aria-pressed]') : null;
+        return {
+          index,
+          text: (el.textContent || '').trim(),
+          ariaLabel: ariaOf(el).trim(),
+          // aria-pressed membaca status tekan tanpa bergantung bahasa.
+          pressed: !!(pressed && pressed.getAttribute('aria-pressed') === 'true'),
+          inScope: true,
+        };
+      }),
+    };
+  }, { rootSelector, attr, readPressed, skipCommentList });
+}
+
+// Snapshot tombol profil untuk followState. Scope: <header> halaman profil.
+// Tombol aksi profil ada di sana dan carousel akun rekomendasi ada di luarnya.
+// Kalau Instagram mengganti nama elemennya, scopeFound false: ordernya
+// dilepas tanpa aksi dan catatannya menyebut selector yang perlu diperbaiki.
+function readFollowSnapshot(page) {
+  return collectScope(page, { rootSelector: 'header', attr: 'data-prsocial-follow', readPressed: false });
+}
+
+// Snapshot tombol like untuk likeState. Scope: artikel pertama di halaman,
+// karena di halaman /p/ itu post targetnya sendiri. Elemen di dalam <ul>
+// dibuang karena daftar komentar ada di sana dan setiap komentar punya tombol
+// suka sendiri, yang dulu bisa terbaca sebagai status post target.
+function readLikeSnapshot(page) {
+  return collectScope(page, { rootSelector: 'article', attr: 'data-prsocial-like', readPressed: true, skipCommentList: true });
+}
+
+// Klik tombol yang ditandai snapshot terakhir. Penandanya dibuat dari indeks
+// daftar mentah kolektor, dan targetnya dipilih di sisi Node dari daftar itu.
+// Sebelum klik, teks dan aria-label elemen dibandingkan dengan yang tercatat:
+// kecocokan persis berarti elemen itu masih cocok dengan label yang dipilih
+// (pemilihannya sudah lewat labelMatch). Kalau DOM bergeser, klik dibatalkan:
+// lebih baik gagal daripada follow/like akun atau komentar lain.
+async function clickMarked(page, attr, target) {
+  return page.evaluate(({ attr, target }) => {
+    const el = document.querySelector(`[${attr}="${target.index}"]`);
+    if (!el || !el.isConnected) return false;
+    const ariaOf = (node) => {
+      const own = node.getAttribute('aria-label');
+      if (own) return own;
+      const svg = node.querySelector('svg[aria-label]');
+      return svg ? svg.getAttribute('aria-label') || '' : '';
+    };
+    if ((el.textContent || '').trim() !== target.text || ariaOf(el).trim() !== target.ariaLabel) return false;
+    const btn = el.closest('button, div[role="button"]') || el;
+    btn.click();
+    return true;
+  }, { attr, target });
+}
+
+// Muat ulang sekali saat status setelah aksi tidak terbaca. Aksi yang
+// sebenarnya berhasil tapi salah dibaca gagal membuat ordernya dilepas dan
+// refusal menumpuk. Batasnya satu kali, dan hanya saat halaman tidak
+// menunjukkan sinyal gagal apa pun: kalau ada checkpoint, captcha, atau batas
+// laju, memuat ulang justru menambah beban akun.
+async function rereadAfterAction(page, readState, expected) {
+  const classified = classifyFailure(await gatherFailureEvidence(page));
+  if (classified !== 'unknown') return { code: classified, state: 'missing' };
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(3000);
+  let state = await readState();
+  for (let i = 0; i < 3 && !expected.includes(state); i++) {
+    await sleep(2000);
+    state = await readState();
+  }
+  return { code: classified, state };
+}
+
 // Klik tombol Follow bila belum mengikuti. Idempoten: kalau sudah "Following", lewati.
 async function doFollow(page, username) {
   await page.goto(`https://www.instagram.com/${username}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(3000);
-  // textContent tombol Instagram menyertakan label ikon, mis. "FollowingDown chevron icon".
-  // Cocokkan dengan prefix, bukan sama persis.
-  const readState = () => page.evaluate(() => {
-    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
-    const text = (b) => (b.textContent || '').trim().toLowerCase();
-    if (buttons.some((b) => text(b).startsWith('following') || text(b).startsWith('requested'))) return 'already';
-    if (buttons.some((b) => text(b).startsWith('follow'))) return 'follow';
-    return 'missing';
-  });
-
+  let snapshot = await readFollowSnapshot(page);
+  let state = followState(snapshot);
   // Polling singkat: halaman lambat sempat terbaca "missing" padahal tombol
   // belum ter-render. Cek sekali 3 dtk dulu pernah menyebabkan order dilepas.
-  let state = await readState();
   for (let i = 0; state === 'missing' && i < 5; i++) {
     await sleep(2000);
-    state = await readState();
+    snapshot = await readFollowSnapshot(page);
+    state = followState(snapshot);
   }
-  if (state === 'already') return { ok: false, already: true, note: 'sudah follow sebelum order ini, tidak ada aksi' };
+  // 'requested' diperlakukan seperti 'already': tidak ada aksi yang bisa
+  // dilakukan dan ordernya tidak boleh dilaporkan selesai.
+  if (state === 'already' || state === 'requested') {
+    return {
+      ok: false,
+      already: true,
+      note: state === 'requested'
+        ? 'permintaan follow sudah terkirim sebelumnya, tidak ada aksi'
+        : 'sudah follow sebelum order ini, tidak ada aksi',
+    };
+  }
   if (state !== 'follow') {
     const classified = classifyFailure(await gatherFailureEvidence(page));
     const code = classified === 'unknown' ? 'private_or_missing' : classified;
-    return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)', code };
+    // Catatan menyebut selector yang perlu diperiksa bila container-nya
+    // hilang, supaya penyebabnya bisa dibetulkan dan bukan ditebak.
+    const note = snapshot.scopeFound === false
+      ? 'header profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector header'
+      : 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)';
+    return { ok: false, note, code };
   }
 
-  const clicked = await page.evaluate(() => {
-    const buttons = [...document.querySelectorAll('button, div[role="button"]')];
-    const btn = buttons.find((b) => (b.textContent || '').trim().toLowerCase().startsWith('follow'));
-    if (!btn) return false;
-    btn.click();
-    return true;
-  });
-  if (!clicked) return { ok: false, note: 'klik Follow gagal' };
+  const target = pickFollow(snapshot.buttons);
+  if (!target) {
+    return postActionFailure(page, 'tidak ada tombol Follow di dalam header, bentuk halaman mungkin berubah: periksa selector header');
+  }
+  const clicked = await clickMarked(page, 'data-prsocial-follow', target);
+  if (!clicked) return postActionFailure(page, 'klik Follow gagal');
   // Tombol perlu waktu berubah jadi Following/Requested. Polling sampai
   // ~12 dtk supaya follow yang berhasil tidak terbaca gagal lalu dilepas,
   // yang dulu menumpuk refusal sampai akun di-rest server.
-  let after = await readState();
-  for (let i = 0; after !== 'already' && i < 6; i++) {
+  let after = followState(await readFollowSnapshot(page));
+  for (let i = 0; after !== 'already' && after !== 'requested' && i < 6; i++) {
     await sleep(2000);
-    after = await readState();
+    after = followState(await readFollowSnapshot(page));
   }
-  return after === 'already'
-    ? { ok: true, note: 'follow terkirim' }
-    : { ok: false, note: 'status follow tidak berubah setelah klik' };
+  if (after === 'already' || after === 'requested') return { ok: true, note: 'follow terkirim' };
+  // Satu muat ulang: follow yang berhasil sering baru terbaca sesudahnya.
+  const retry = await rereadAfterAction(page, async () => followState(await readFollowSnapshot(page)), ['already', 'requested']);
+  if (retry.state === 'already' || retry.state === 'requested') return { ok: true, note: 'follow terkirim (terbaca setelah muat ulang)' };
+  return postActionFailure(page, 'status follow tidak berubah setelah klik');
 }
 
 // Like post target. Kalau sudah like, lewati.
 async function doLike(page, shortcode) {
   await page.goto(`https://www.instagram.com/p/${shortcode}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(3000);
-  const readLikeState = () => page.evaluate(() => {
-    const btn = document.querySelector('svg[aria-label="Like"], svg[aria-label="Unlike"]');
-    if (!btn) return 'missing';
-    return btn.getAttribute('aria-label') === 'Unlike' ? 'already' : 'like';
-  });
-  let state = await readLikeState();
+  let snapshot = await readLikeSnapshot(page);
+  let state = likeState(snapshot);
   for (let i = 0; state === 'missing' && i < 5; i++) {
     await sleep(2000);
-    state = await readLikeState();
+    snapshot = await readLikeSnapshot(page);
+    state = likeState(snapshot);
   }
   if (state === 'already') return { ok: false, already: true, note: 'sudah like sebelum order ini, tidak ada aksi' };
   if (state !== 'like') {
     const classified = classifyFailure(await gatherFailureEvidence(page));
     const code = classified === 'unknown' ? 'private_or_missing' : classified;
-    return { ok: false, note: 'tombol Like tidak ditemukan', code };
+    // Catatan menyebut selector yang perlu diperiksa bila artikelnya hilang,
+    // supaya penyebabnya bisa dibetulkan dan bukan ditebak.
+    const note = snapshot.scopeFound === false
+      ? 'artikel post tidak ditemukan, bentuk halaman mungkin berubah: periksa selector article'
+      : 'tombol Like tidak ditemukan';
+    return { ok: false, note, code };
   }
 
-  const clicked = await page.evaluate(() => {
-    const svg = document.querySelector('svg[aria-label="Like"]');
-    if (!svg) return false;
-    const btn = svg.closest('button, div[role="button"]') || svg;
-    btn.click();
-    return true;
-  });
-  if (!clicked) return { ok: false, note: 'klik Like gagal' };
-  // Ikon bisa berubah ke Unlike agak lambat; polling sampai ~12 dtk.
-  let liked = false;
-  for (let i = 0; i < 6 && !liked; i++) {
-    await sleep(2000);
-    liked = await page.evaluate(() => !!document.querySelector('svg[aria-label="Unlike"]'));
+  const target = pickLike(snapshot.buttons);
+  if (!target) {
+    return postActionFailure(page, 'tidak ada tombol Like di dalam artikel, bentuk halaman mungkin berubah: periksa selector article');
   }
-  return liked ? { ok: true, note: 'like terkirim' } : { ok: false, note: 'status like tidak berubah' };
+  const clicked = await clickMarked(page, 'data-prsocial-like', target);
+  if (!clicked) return postActionFailure(page, 'klik Like gagal');
+  // Ikon bisa berubah ke Unlike agak lambat; polling sampai ~12 dtk.
+  let after = likeState(await readLikeSnapshot(page));
+  for (let i = 0; after !== 'already' && i < 6; i++) {
+    await sleep(2000);
+    after = likeState(await readLikeSnapshot(page));
+  }
+  if (after === 'already') return { ok: true, note: 'like terkirim' };
+  // Satu muat ulang: like yang berhasil sering baru terbaca sesudahnya.
+  const retry = await rereadAfterAction(page, async () => likeState(await readLikeSnapshot(page)), ['already']);
+  if (retry.state === 'already') return { ok: true, note: 'like terkirim (terbaca setelah muat ulang)' };
+  return postActionFailure(page, 'status like tidak berubah');
 }
 
 // ---------- Browser per order ----------

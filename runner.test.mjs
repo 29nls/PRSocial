@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, FOLLOW_LABELS, LIKE_LABELS } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -81,6 +81,113 @@ test('klasifikasi kegagalan Instagram', () => {
   // ke private_or_missing bila tombol memang tidak ditemukan.
   assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Profil publik biasa', hasLoginForm: false, hasChallengeText: false }), 'unknown');
   assert.equal(classifyFailure({}), 'unknown');
+});
+
+test('label follow bahasa Inggris dan Indonesia dikenali', () => {
+  for (const text of ['Follow', 'Follow back', 'Ikuti', 'Ikuti balik']) {
+    assert.equal(followState({ buttons: [{ text, ariaLabel: '', inHeader: true }] }), 'follow', text);
+  }
+  for (const text of ['Following', 'Mengikuti']) {
+    assert.equal(followState({ buttons: [{ text, ariaLabel: '', inHeader: true }] }), 'already', text);
+  }
+  // "following" juga berawalan "follow": urutan pemeriksaan tidak boleh tertukar.
+  assert.equal(followState({ buttons: [{ text: 'FollowingDown chevron icon', ariaLabel: '', inHeader: true }] }), 'already');
+  for (const text of ['Requested', 'Diminta']) {
+    assert.equal(followState({ buttons: [{ text, ariaLabel: '', inHeader: true }] }), 'requested', text);
+  }
+});
+
+test('label like bahasa Inggris dan Indonesia dikenali', () => {
+  for (const ariaLabel of ['Like', 'Suka']) {
+    assert.equal(likeState({ buttons: [{ ariaLabel, pressed: false, inArticle: true }] }), 'like', ariaLabel);
+  }
+  for (const ariaLabel of ['Unlike', 'Batal suka', 'Tidak suka']) {
+    assert.equal(likeState({ buttons: [{ ariaLabel, pressed: false, inArticle: true }] }), 'already', ariaLabel);
+  }
+  // aria-pressed membaca status tekan tanpa bergantung bahasa label.
+  assert.equal(likeState({ buttons: [{ ariaLabel: '', pressed: true, inArticle: true }] }), 'already');
+});
+
+test('tombol tanpa teks dibaca dari aria-label', () => {
+  assert.equal(followState({ buttons: [{ text: '', ariaLabel: 'Following', inHeader: true }] }), 'already');
+  assert.equal(followState({ buttons: [{ text: '   ', ariaLabel: 'Ikuti', inHeader: true }] }), 'follow');
+  assert.equal(followState({ buttons: [{ text: '', ariaLabel: 'Diminta', inHeader: true }] }), 'requested');
+  assert.equal(likeState({ buttons: [{ ariaLabel: 'Suka', pressed: false, inArticle: true }] }), 'like');
+});
+
+test('snapshot kosong berarti tombolnya tidak ada', () => {
+  assert.equal(followState({ buttons: [] }), 'missing');
+  assert.equal(followState({}), 'missing');
+  assert.equal(followState(undefined), 'missing');
+  assert.equal(likeState({ buttons: [] }), 'missing');
+  assert.equal(likeState(undefined), 'missing');
+});
+
+test('tombol follow di luar header tidak pernah menyatakan sudah follow', () => {
+  // Dulu tombol "Following" milik akun rekomendasi membuat profil yang belum
+  // di-follow terbaca sudah, lalu ordernya dilepas tanpa aksi.
+  assert.equal(followState({ buttons: [{ text: 'Following', ariaLabel: '', inHeader: false }] }), 'missing');
+  assert.equal(followState({ buttons: [{ text: 'Diminta', ariaLabel: '', inHeader: false }] }), 'missing');
+  // Tombol header menang atas apa pun di luar header.
+  assert.equal(followState({
+    buttons: [
+      { text: 'Mengikuti', ariaLabel: '', inHeader: true },
+      { text: 'Follow', ariaLabel: '', inHeader: false },
+    ],
+  }), 'already');
+  // Tombol header "Diminta" (permintaan ke akun private) punya hasil sendiri.
+  assert.equal(followState({ buttons: [{ text: 'Diminta', ariaLabel: '', inHeader: true }] }), 'requested');
+});
+
+test('tombol like di luar artikel post tidak menyatakan sudah like', () => {
+  // Post yang sudah di-like: statusnya hanya boleh dari dalam artikel post.
+  assert.equal(likeState({ buttons: [{ ariaLabel: 'Unlike', pressed: false, inArticle: true }] }), 'already');
+  // Tombol suka komentar atau post rekomendasi tidak boleh memutuskan apa pun.
+  assert.equal(likeState({ buttons: [{ ariaLabel: 'Unlike', pressed: false, inArticle: false }] }), 'missing');
+  assert.equal(likeState({ buttons: [{ ariaLabel: 'Like', pressed: true, inArticle: false }] }), 'missing');
+  // Kalau aria-pressed tidak ada, label Suka yang menentukan.
+  assert.equal(likeState({ buttons: [{ ariaLabel: 'Suka', pressed: false, inArticle: true }] }), 'like');
+});
+
+test('scope tidak ditemukan berarti status missing, bukan tebakan', () => {
+  // Header atau artikel tidak ada di halaman. Tombol yang kebetulan berlabel
+  // sama tidak boleh dipakai memutuskan status, walau penanda scope-nya true.
+  assert.equal(followState({ scopeFound: false, buttons: [{ text: 'Follow', ariaLabel: '', inHeader: false }] }), 'missing');
+  assert.equal(followState({ scopeFound: false, buttons: [{ text: 'Following', ariaLabel: '', inHeader: true }] }), 'missing');
+  assert.equal(likeState({ scopeFound: false, buttons: [{ ariaLabel: 'Like', pressed: false, inArticle: false }] }), 'missing');
+  assert.equal(likeState({ scopeFound: false, buttons: [{ ariaLabel: 'Unlike', pressed: false, inArticle: true }] }), 'missing');
+});
+
+test('tombol di luar scope tidak pernah dipilih untuk diklik', () => {
+  // Follow di luar header: status missing dan tidak ada target klik. Dulu
+  // fallback ke tombol pertama di halaman dan men-follow akun rekomendasi.
+  assert.equal(followState({ scopeFound: true, buttons: [{ text: 'Follow', ariaLabel: '', inHeader: false }] }), 'missing');
+  assert.equal(pickFollow([{ text: 'Follow', ariaLabel: '', inHeader: false }]), null);
+  // Like di luar artikel: tombol suka komentar tidak boleh jadi target.
+  assert.equal(likeState({ scopeFound: true, buttons: [{ ariaLabel: 'Unlike', pressed: false, inArticle: false }] }), 'missing');
+  assert.equal(likeState({ scopeFound: true, buttons: [{ ariaLabel: 'Like', pressed: false, inArticle: false }] }), 'missing');
+  assert.equal(pickLike([{ ariaLabel: 'Unlike', pressed: false, inArticle: false }]), null);
+  assert.equal(pickLike([{ ariaLabel: 'Like', pressed: false, inArticle: false }]), null);
+  // Tombol header tetap menang walau ada Follow lain di luar scope.
+  const header = { text: 'Follow', ariaLabel: '', inHeader: true };
+  assert.equal(pickFollow([{ text: 'Follow', ariaLabel: '', inHeader: false }, header]), header);
+});
+
+test('tombol like yang sudah pressed tidak pernah dipilih', () => {
+  // Mengklik tombol pressed justru melepas like post target.
+  assert.equal(pickLike([{ ariaLabel: 'Unlike', pressed: true, inArticle: true }]), null);
+  assert.equal(pickLike([{ ariaLabel: 'Like', pressed: true, inArticle: true }]), null);
+  const target = { ariaLabel: 'Like', pressed: false, inArticle: true };
+  assert.equal(pickLike([{ ariaLabel: 'Unlike', pressed: true, inArticle: true }, target]), target);
+});
+
+test('daftar label ikut diekspor dan memuat label Indonesia', () => {
+  for (const label of ['follow', 'ikuti', 'mengikuti', 'diminta']) {
+    assert.ok([...FOLLOW_LABELS.already, ...FOLLOW_LABELS.requested, ...FOLLOW_LABELS.follow].includes(label), label);
+  }
+  for (const label of ['like', 'unlike', 'suka']) {
+    assert.ok([...LIKE_LABELS.already, ...LIKE_LABELS.like].includes(label), label);
+  }
 });
 
 test('jurnal roundtrip dan baris rusak dilewati', () => {

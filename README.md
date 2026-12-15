@@ -68,6 +68,13 @@ http://127.0.0.1:3000/
 
 Hentikan server dengan `Ctrl+C` di terminal.
 
+Perilaku dashboard:
+
+- Setiap pemuat data dashboard (health, layanan, akun, traffic) menjalankan satu request sekaligus: klik beruntun tidak menjadi badai request, dan balasan yang generasinya sudah lama dibuang sebelum menyentuh DOM, jadi balasan lambat tidak menimpa render yang lebih baru, termasuk nilai pilihan akun dan layanan.
+- Tombol "Ambil order" dan "Ambil batch" berbagi satu penjaga, jadi keduanya tidak bisa berjalan bersamaan.
+- Tombol "Muat ulang" tidak bisa diklik dua kali selagi masih memuat, dan labelnya dipulihkan walau permintaannya gagal.
+- Laporan otomatis dan tombol "Selesai" manual berbagi kunci per order (order_id dan akun), jadi satu order tidak bisa dilaporkan dua kali.
+
 ## Isi file utama
 
 | File | Guna |
@@ -188,6 +195,10 @@ Perilaku:
 - Mode default `single` (`PRSOCIAL_MODE=batch` untuk batch). Dokumen PR.SOCIAL: `empty` pada `/getOrder` hanya mengunci akun itu, sedangkan `empty` pada `/getOrders` mengunci seluruh key.
 - Jurnal lokal JSONL di `~/.prsocial-journal.jsonl` (bisa diubah lewat `PRSOCIAL_JOURNAL`). Aksi yang sudah dieksekusi dicatat sebelum `/report`, dan order yang tercatat `executed` tanpa `reported` akan disebutkan sekali di awal run berikutnya. Jurnal dipadatkan ke 500 baris terakhir bila melewati 2000 baris.
 - Klasifikasi kegagalan Instagram: bila tombol Follow atau Like tidak ditemukan, runner membaca URL dan teks halaman untuk membedakan `session_expired`, `checkpoint`, `captcha`, `rate_limited`, dan `private_or_missing`. Untuk tiga kode pertama, order TIDAK dilepas dan run berhenti dengan instruksi menjalankan `--login`. Untuk kode lain, order tetap dilepas seperti sebelumnya.
+- Deteksi status follow dan like memakai konstanta `FOLLOW_LABELS` dan `LIKE_LABELS`: label Inggris dan Indonesia (`Ikuti`, `Mengikuti`, `Diminta`, `Suka`, `Batal suka`, `Tidak suka`) plus Spanyol dan Portugis, dicocokkan ke teks tombol maupun `aria-label` dengan awalan bukan sama persis, karena teks tombol ikut memuat nama ikonnya. Sebelumnya halaman berbahasa Indonesia terbaca sebagai tombol tidak ditemukan dan ordernya dilepas tanpa aksi.
+- Pencarian tombol dibatasi scope: follow hanya dari header profil, like hanya dari artikel post target (tombol suka di dalam daftar komentar `ul` diabaikan). Tombol di luar scope tidak pernah menyatakan sudah follow atau sudah like dan tidak pernah dipilih untuk diklik, karena tombol akun rekomendasi dan tombol suka komentar pernah membuat status salah baca, termasuk melepas like pada post yang sudah di-like. Kalau container scope tidak ditemukan, runner tidak mengklik tombol apa pun: ordernya dilepas tanpa aksi (aman dan bisa diulang), bukan klik pada tombol sembarang. Nama label dan nama container Instagram belum diverifikasi terhadap halaman sungguhan, jadi bila Instagram menggantinya yang terjadi adalah order dilepas, bukan salah klaim.
+- Kegagalan sesudah klik sudah membawa `code` hasil klasifikasi. `session_expired`, `checkpoint`, dan `captcha` yang muncul tepat sesudah klik menghentikan run dan ordernya dibiarkan, bukan dilepas. Sebelumnya sesi yang mati tengah klik terus melepas order sampai akun di-rest server.
+- Sebelum menyatakan aksi gagal, runner memuat ulang halaman sekali, dan hanya bila klasifikasinya `unknown`.
 
 Catatan API PR.SOCIAL (diukur 2026-12-11):
 
