@@ -183,6 +183,8 @@ Perilaku:
 - `PRSOCIAL_HEADLESS=0` memaksa jendela browser terlihat saat run; default headless agar stabil di X11.
 - Runner membaca username Instagram yang login dan hanya mengerjakan order untuk akun itu. Order untuk akun lain dilepas dengan `/ignore`, karena aksi dari akun yang salah tidak dibayar.
 - Mode default `single` (`PRSOCIAL_MODE=batch` untuk batch). Dokumen PR.SOCIAL: `empty` pada `/getOrder` hanya mengunci akun itu, sedangkan `empty` pada `/getOrders` mengunci seluruh key.
+- Jurnal lokal JSONL di `~/.prsocial-journal.jsonl` (bisa diubah lewat `PRSOCIAL_JOURNAL`). Aksi yang sudah dieksekusi dicatat sebelum `/report`, dan order yang tercatat `executed` tanpa `reported` akan disebutkan sekali di awal run berikutnya. Jurnal dipadatkan ke 500 baris terakhir bila melewati 2000 baris.
+- Klasifikasi kegagalan Instagram: bila tombol Follow atau Like tidak ditemukan, runner membaca URL dan teks halaman untuk membedakan `session_expired`, `checkpoint`, `captcha`, `rate_limited`, dan `private_or_missing`. Untuk tiga kode pertama, order TIDAK dilepas dan run berhenti dengan instruksi menjalankan `--login`. Untuk kode lain, order tetap dilepas seperti sebelumnya.
 
 Catatan API PR.SOCIAL (diukur 2026-12-11):
 
@@ -190,4 +192,4 @@ Catatan API PR.SOCIAL (diukur 2026-12-11):
 - `GET /accounts/confirm?post=1` menjawab `confirm_unavailable` saat tidak ada post konfirmasi tersedia.
 - `available` di `/services` adalah jumlah order terbuka global, bukan jumlah yang akan ditawarkan ke akun Anda. `empty` dengan `available > 0` normal: order bisa sudah pernah dikerjakan akun itu, sudah member, beda negara, atau di-ignore dalam 24 jam terakhir.
 
-Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`.
+Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`, `PRSOCIAL_JOURNAL`.

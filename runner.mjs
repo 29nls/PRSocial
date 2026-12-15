@@ -12,12 +12,16 @@
 // Key dibaca dari .env (PRSOCIAL_API_KEY), tidak pernah dicetak.
 
 import { chromium, request } from 'playwright-core';
-import { existsSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const DASHBOARD = process.env.PRSOCIAL_DASHBOARD || 'https://prsocial-dashboard.maceng.workers.dev';
 const PROFILE_DIR = process.env.PRSOCIAL_PROFILE || join(homedir(), '.prsocial-ig-profile');
+// Jurnal lokal: aksi yang sudah dieksekusi di Instagram dicatat sebelum
+// /report, supaya proses yang mati di jeda antar keduanya tidak menghilangkan
+// order tanpa bekas.
+const JOURNAL_PATH = process.env.PRSOCIAL_JOURNAL || join(homedir(), '.prsocial-journal.jsonl');
 const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
 const WATCH = process.argv.includes('--watch');
@@ -130,6 +134,76 @@ export function nextBackoff(attempt, baseMs, maxMs) {
 export function readReportResult(rep) {
   const row = (rep && Array.isArray(rep.results) ? rep.results[0] : null) || {};
   return { ok: !!row.ok, status: row.status || 'done', error: row.error || null };
+}
+
+// ---------- Jurnal lokal ----------
+
+// Satu record menjadi satu baris JSONL. Murni supaya bisa dites tanpa disk.
+export function journalLine(rec) {
+  return JSON.stringify(rec) + '\n';
+}
+
+// Baris kosong dan rusak dilewati diam diam: jurnal adalah catatan lokal,
+// bukan sumber kebenaran untuk run sekarang.
+export function parseJournalRecords(text) {
+  if (!text) return [];
+  const records = [];
+  for (const line of String(text).split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch { /* baris rusak, lewati */ }
+  }
+  return records;
+}
+
+let journalWriteFailed = false;
+
+// Tulis satu baris jurnal. Kegagalan hanya dicatat sekali, supaya disk penuh
+// tidak mengulang pesan yang sama untuk setiap order.
+function appendJournal(rec) {
+  if (journalWriteFailed) return;
+  try {
+    appendFileSync(JOURNAL_PATH, journalLine(rec));
+  } catch (e) {
+    journalWriteFailed = true;
+    log(`Jurnal gagal ditulis: ${String(e.message).split('\n')[0]}`);
+  }
+}
+
+// Peringatan startup untuk order yang dieksekusi tapi tidak pernah terlapor
+// atau dilepas, plus pemadatan bila jurnal membengkak. Semua kegagalan baca
+// diabaikan: jurnal yang hilang atau rusak tidak boleh mematikan run.
+function checkJournalAtStartup() {
+  try {
+    if (!existsSync(JOURNAL_PATH)) return;
+    const text = readFileSync(JOURNAL_PATH, 'utf8');
+    if (!text.trim()) return;
+    // Hitung order yang menggantung sebelum pemadatan membuang baris lama.
+    const lastByOrder = new Map();
+    for (const rec of parseJournalRecords(text)) {
+      if (!rec || typeof rec !== 'object' || rec.order_id == null) continue;
+      const key = `${rec.account || ''}:${rec.order_id}`;
+      lastByOrder.delete(key);
+      lastByOrder.set(key, rec);
+    }
+    const pending = [];
+    const seen = new Set();
+    for (const rec of lastByOrder.values()) {
+      if (rec.state !== 'executed' || seen.has(rec.order_id)) continue;
+      seen.add(rec.order_id);
+      pending.push(rec.order_id);
+    }
+    if (pending.length) {
+      log(`Jurnal: ${pending.length} order pernah dieksekusi tapi belum terlapor: ${pending.map((id) => `#${id}`).join(', ')}`);
+    }
+    const lines = text.split('\n').filter((line) => line.trim().length > 0);
+    if (lines.length > 2000) {
+      const kept = lines.slice(-500);
+      writeFileSync(JOURNAL_PATH, kept.join('\n') + '\n');
+      log(`Jurnal dipadatkan dari ${lines.length} baris menjadi ${kept.length} baris terakhir.`);
+    }
+  } catch { /* abaikan: jurnal hanya catatan lokal, bukan penentu run */ }
 }
 
 // ---------- Konfirmasi Instagram ----------
@@ -266,6 +340,42 @@ async function ensureLoggedIn(page) {
   });
 }
 
+// Klasifikasi kegagalan dari bukti teks halaman. Urutan penting: sesi mati
+// menang paling awal, karena tampilannya mirip checkpoint dan captcha.
+export function classifyFailure(evidence) {
+  const { url = '', bodyText = '', hasLoginForm = false, hasChallengeText = false } = evidence || {};
+  const u = String(url || '');
+  const body = String(bodyText || '');
+  if (u.includes('/accounts/login') || u.includes('/emailsignup') || hasLoginForm) return 'session_expired';
+  if (u.includes('/challenge') || hasChallengeText || /suspicious|unusual activity|verify your identity/i.test(body)) return 'checkpoint';
+  if (/captcha|recaptcha|hcaptcha/i.test(body)) return 'captcha';
+  if (/try again later|temporarily blocked|action blocked/i.test(body)) return 'rate_limited';
+  return 'unknown';
+}
+
+// Ambil bukti teks halaman saat tombol tidak ditemukan. Gagal baca dibiarkan
+// kosong supaya klasifikasinya jatuh ke unknown, bukan mematikan run.
+async function gatherFailureEvidence(page) {
+  let url = '';
+  try { url = page.url(); } catch { /* abaikan */ }
+  let bodyText = '';
+  let hasLoginForm = false;
+  try {
+    const data = await page.evaluate(() => ({
+      bodyText: (document.body ? document.body.innerText || '' : '').slice(0, 4000),
+      hasLoginForm: !!document.querySelector('input[name="username"]'),
+    }));
+    bodyText = (data && data.bodyText) || '';
+    hasLoginForm = !!(data && data.hasLoginForm);
+  } catch { /* abaikan */ }
+  return {
+    url,
+    bodyText,
+    hasLoginForm,
+    hasChallengeText: /suspicious|unusual activity|verify your identity/i.test(bodyText),
+  };
+}
+
 // Klik tombol Follow bila belum mengikuti. Idempoten: kalau sudah "Following", lewati.
 async function doFollow(page, username) {
   await page.goto(`https://www.instagram.com/${username}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -288,7 +398,11 @@ async function doFollow(page, username) {
     state = await readState();
   }
   if (state === 'already') return { ok: false, already: true, note: 'sudah follow sebelum order ini, tidak ada aksi' };
-  if (state !== 'follow') return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)' };
+  if (state !== 'follow') {
+    const classified = classifyFailure(await gatherFailureEvidence(page));
+    const code = classified === 'unknown' ? 'private_or_missing' : classified;
+    return { ok: false, note: 'tombol Follow tidak ditemukan (mungkin profil private atau belum termuat)', code };
+  }
 
   const clicked = await page.evaluate(() => {
     const buttons = [...document.querySelectorAll('button, div[role="button"]')];
@@ -326,7 +440,11 @@ async function doLike(page, shortcode) {
     state = await readLikeState();
   }
   if (state === 'already') return { ok: false, already: true, note: 'sudah like sebelum order ini, tidak ada aksi' };
-  if (state !== 'like') return { ok: false, note: 'tombol Like tidak ditemukan' };
+  if (state !== 'like') {
+    const classified = classifyFailure(await gatherFailureEvidence(page));
+    const code = classified === 'unknown' ? 'private_or_missing' : classified;
+    return { ok: false, note: 'tombol Like tidak ditemukan', code };
+  }
 
   const clicked = await page.evaluate(() => {
     const svg = document.querySelector('svg[aria-label="Like"]');
@@ -434,6 +552,9 @@ async function main() {
   const apiCtx = await request.newContext({ baseURL: DASHBOARD });
   const api = makeApi(apiCtx);
   const browser = makeBrowser(chromePath);
+  // Surface order lama yang pernah dieksekusi tapi belum terlapor. Server
+  // tidak menerima laporan otomatis untuk order ini, TTL server sudah lewat.
+  checkJournalAtStartup();
 
   try {
     log('Login dashboard...');
@@ -545,6 +666,13 @@ async function main() {
     }
 
 
+    // Lepas order ke server lalu catat pelepasan di jurnal, supaya riwayat
+    // order tidak menggantung hanya karena proses berhenti di tengah jalan.
+    async function ignoreOrder(orderId, accountName, reason) {
+      await api(`/ignore?order_id=${orderId}&account_identity=${encodeURIComponent(accountName)}`).catch(() => {});
+      appendJournal({ ts: new Date().toISOString(), order_id: orderId, account: accountName, state: 'released', reason });
+    }
+
     // Mode batch (direkomendasikan dokumen): satu panggilan /getOrders mengambil
     // order untuk semua akun bebas sekaligus. Lebih sedikit request dan server
     // sendiri yang memilih akun (least recently worked first).
@@ -589,7 +717,7 @@ async function main() {
             // Batch sudah diambil sekaligus: lepas sisa order yang belum
             // dikerjakan, jangan biarkan tertahan sampai TTL server.
             for (const rest of issued.slice(oi)) {
-              await api(`/ignore?order_id=${rest.order_id}&account_identity=${encodeURIComponent(rest.account)}`).catch(() => {});
+              await ignoreOrder(rest.order_id, rest.account, 'batas order tercapai');
               skipped++;
             }
             break;
@@ -597,7 +725,7 @@ async function main() {
           // Hanya kerjakan order untuk akun yang benar-benar login di browser ini.
           if (order.account.toLowerCase() !== sessionUser.toLowerCase()) {
             log(`Order #${order.order_id} untuk @${order.account}, bukan @${sessionUser}. Lepas.`);
-            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            await ignoreOrder(order.order_id, order.account, 'akun tidak cocok');
             skipped++;
             continue;
           }
@@ -605,7 +733,7 @@ async function main() {
           const mismatch = actionFitsTarget(service.action, target);
           if (mismatch) {
             log(`Order #${order.order_id}: ${mismatch}. Lepas.`);
-            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            await ignoreOrder(order.order_id, order.account, mismatch);
             skipped++;
             continue;
           }
@@ -621,7 +749,7 @@ async function main() {
           } catch (e) {
             log(`Browser gagal: ${String(e.message).split('\n')[0]}. Lepas order #${order.order_id}.`);
             await browser.close();
-            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            await ignoreOrder(order.order_id, order.account, 'browser gagal');
             skipped++;
             await sleep(20000);
             continue;
@@ -629,19 +757,27 @@ async function main() {
           await browser.close();
 
           if (!result.ok) {
+            if (['session_expired', 'checkpoint', 'captcha'].includes(result.code)) {
+              log(`Sesi Instagram butuh perhatian (${result.code}). Order #${order.order_id} dibiarkan, run dihentikan supaya tidak melepas order lain.`);
+              throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
+            }
             const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
             log(`${tag}: ${result.note}. Order #${order.order_id} dilepas tanpa dilaporkan.`);
-            await api(`/ignore?order_id=${order.order_id}&account_identity=${encodeURIComponent(order.account)}`).catch(() => {});
+            await ignoreOrder(order.order_id, order.account, result.code || result.note || 'aksi gagal');
             skipped++;
             continue;
           }
 
+          // Catat dulu sebelum jeda dan /report: bila proses mati di jendela
+          // ini, jurnal tetap menyimpan order yang sudah dieksekusi.
+          appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, action: service.action, target: target.target, target_type: target.type, state: 'executed' });
           await sleep(3000);
           try {
             const rep = await api('/report', { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.order_id, account: order.account }] }) });
             const rr = readReportResult(rep);
             if (!rr.ok) throw new ApiError(rr.error || 'report_rejected', rr.error || 'ditolak');
             log(`Order #${order.order_id} dilaporkan (${result.note}), status ${rr.status}.`);
+            appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, state: 'reported', status: rr.status });
             done++;
             await noteLikeSettled(workable[0], service);
           } catch (e) {
@@ -663,6 +799,7 @@ async function main() {
                   const rr = readReportResult(rep);
                   if (!rr.ok) throw new ApiError(rr.error || 'report_rejected', rr.error || 'ditolak');
                   log(`Order #${order.order_id} dilaporkan pada percobaan ulang #${attempt}.`);
+                  appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, state: 'reported', status: rr.status });
                   done++;
                   reported = true;
                   await noteLikeSettled(workable[0], service);
@@ -787,14 +924,14 @@ async function main() {
             const target = parseTarget(order.url);
             if (!target) {
               log(`Order #${order.id}: URL tidak dikenali (${order.url}). Lepas.`);
-              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              await ignoreOrder(order.id, account.username, 'url tidak dikenali');
               skipped++;
               continue;
             }
             const mismatch = actionFitsTarget(service.action, target);
             if (mismatch) {
               log(`Order #${order.id}: ${mismatch} (${order.url}). Lewati dan lepas.`);
-              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              await ignoreOrder(order.id, account.username, mismatch);
               skipped++;
               continue;
             }
@@ -811,7 +948,7 @@ async function main() {
             } catch (e) {
               log(`Browser gagal: ${String(e.message).split('\n')[0]}. Order #${order.id} dilepas, runner lanjut.`);
               await browser.close();
-              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              await ignoreOrder(order.id, account.username, 'browser gagal');
               skipped++;
               await sleep(20000);
               continue;
@@ -819,14 +956,21 @@ async function main() {
             await browser.close();
 
             if (!result.ok) {
+              if (['session_expired', 'checkpoint', 'captcha'].includes(result.code)) {
+                log(`Sesi Instagram butuh perhatian (${result.code}). Order #${order.id} dibiarkan, run dihentikan supaya tidak melepas order lain.`);
+                throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
+              }
               const tag = result.already ? 'Tidak ada aksi' : 'Aksi gagal';
               log(`${tag}: ${result.note}. Order #${order.id} dilepas tanpa dilaporkan.`);
-              await api(`/ignore?order_id=${order.id}&account_identity=${encodeURIComponent(account.username)}`).catch(() => {});
+              await ignoreOrder(order.id, account.username, result.code || result.note || 'aksi gagal');
               skipped++;
               if (!result.already) await sleep(15000);
               continue;
             }
 
+            // Catat dulu sebelum jeda dan /report: bila proses mati di jendela
+            // ini, jurnal tetap menyimpan order yang sudah dieksekusi.
+            appendJournal({ ts: new Date().toISOString(), order_id: order.id, account: account.username, action: service.action, target: target.target, target_type: target.type, state: 'executed' });
             await sleep(3000);
             try {
               // /report membalas HTTP 200 walau ditolak: status ada di results[0].ok.
@@ -837,6 +981,7 @@ async function main() {
                 throw new ApiError(rep2.error || 'report_rejected', `Laporan ditolak server: ${rep2.error || 'tidak diketahui'}`);
               }
               log(`Order #${order.id} dilaporkan (${result.note}), status server: ${rep2.status}.`);
+              appendJournal({ ts: new Date().toISOString(), order_id: order.id, account: account.username, state: 'reported', status: rep2.status });
               done++;
               await noteLikeSettled(account, service);
             } catch (e) {
@@ -856,6 +1001,7 @@ async function main() {
                     const rep2 = readReportResult(rep);
                     if (!rep2.ok) throw new ApiError(rep2.error || 'report_rejected', rep2.error || 'ditolak');
                     log(`Order #${order.id} dilaporkan pada percobaan ulang #${attempt}.`);
+                    appendJournal({ ts: new Date().toISOString(), order_id: order.id, account: account.username, state: 'reported', status: rep2.status });
                     done++;
                     reported = true;
                     await noteLikeSettled(account, service);

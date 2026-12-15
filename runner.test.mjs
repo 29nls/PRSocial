@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -64,6 +64,38 @@ test('follow hanya untuk akun yang sudah terkonfirmasi', () => {
   }
   assert.equal(canTakeFollow(null), false);
   assert.equal(canTakeFollow(undefined), false);
+});
+
+test('klasifikasi kegagalan Instagram', () => {
+  // Sesi mati menang paling awal, dari URL login maupun form login.
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/accounts/login/?next=%2Faku%2F', bodyText: '', hasLoginForm: false, hasChallengeText: false }), 'session_expired');
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: '', hasLoginForm: true, hasChallengeText: false }), 'session_expired');
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/accounts/emailsignup/', bodyText: '', hasLoginForm: false, hasChallengeText: false }), 'session_expired');
+  // Checkpoint dari URL challenge maupun teks peringatan di halaman.
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/challenge/123/', bodyText: '', hasLoginForm: false, hasChallengeText: false }), 'checkpoint');
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'We detected suspicious activity. Please verify your identity.', hasLoginForm: false, hasChallengeText: true }), 'checkpoint');
+  // Captcha dan batas laju dibaca dari teks halaman.
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Please solve the captcha to continue', hasLoginForm: false, hasChallengeText: false }), 'captcha');
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Action blocked. Try again later.', hasLoginForm: false, hasChallengeText: false }), 'rate_limited');
+  // Halaman biasa tanpa tanda di atas jatuh ke unknown: caller yang memetakannya
+  // ke private_or_missing bila tombol memang tidak ditemukan.
+  assert.equal(classifyFailure({ url: 'https://www.instagram.com/aku/', bodyText: 'Profil publik biasa', hasLoginForm: false, hasChallengeText: false }), 'unknown');
+  assert.equal(classifyFailure({}), 'unknown');
+});
+
+test('jurnal roundtrip dan baris rusak dilewati', () => {
+  const pertama = { ts: '2026-01-01T00:00:00.000Z', order_id: 7, account: 'aku', action: 'follow', target: 'target', target_type: 'profile', state: 'executed' };
+  const kedua = { ts: '2026-01-01T00:00:05.000Z', order_id: 7, account: 'aku', state: 'reported', status: 'done' };
+  assert.equal(journalLine(pertama), JSON.stringify(pertama) + '\n');
+  assert.deepEqual(parseJournalRecords(journalLine(pertama) + journalLine(kedua)), [pertama, kedua]);
+  // Baris rusak dan kosong dilewati, record valid tetap terbaca.
+  assert.deepEqual(parseJournalRecords(`${journalLine(pertama)}bukan json {\n\n   \n${journalLine(kedua)}`), [pertama, kedua]);
+});
+
+test('jurnal kosong menghasilkan daftar kosong', () => {
+  assert.deepEqual(parseJournalRecords(''), []);
+  assert.deepEqual(parseJournalRecords('\n\n'), []);
+  assert.deepEqual(parseJournalRecords('   \n  '), []);
 });
 
 test('backoff tumbuh eksponensial dan berhenti di batas', async () => {
