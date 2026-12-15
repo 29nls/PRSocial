@@ -8,6 +8,7 @@ Dashboard lokal untuk PR.SOCIAL Worker API. Dashboard ini membantu Anda:
 - Mengerjakan dan melaporkan order.
 - Memantau status akun dan laporan.
 - Menjalankan mode semi-otomatis: dashboard mengambil order berikutnya, tetapi Anda tetap mengerjakan order di Instagram dan menekan tombol selesai sendiri.
+- Laporan otomatis yang gagal diulang sampai 3 percobaan total, berjarak 4 detik lalu 9 detik. Kode permanen tidak diulang: `order_closed`, `order_not_taken`, `order_not_found`, dan kode akun yang diblokir server. Bila percobaan ketiga tetap gagal, mode normal berhenti, mode penuh berhenti lewat pengamannya.
 
 Mode lokal berjalan hanya di komputer Anda sendiri. Ada juga versi produksi di Cloudflare Worker, lihat bagian Deploy ke Cloudflare di bawah.
 
@@ -177,7 +178,9 @@ Perilaku:
 - Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
 - Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).
 - `--dry-run` hanya membaca layanan dan akun, tidak mengambil order.
-- `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20). Chromium dibuka hanya saat ada aksi lalu ditutup, jadi crash satu order tidak mematikan run dan memori tidak menumpuk. Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
+- `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20; `0` berarti tanpa batas). Chromium dibuka hanya saat ada aksi lalu ditutup, jadi crash satu order tidak mematikan run dan memori tidak menumpuk. Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
+- Putaran `--watch` yang gagal tidak menghentikan run: runner menulis `Putaran N gagal: ...` lalu menunggu backoff seperti biasa. Sesi Instagram yang mati dikecualikan: run berhenti dan meminta `--login`.
+- Setiap baris log juga ditulis ke berkas di `PRSOCIAL_LOG_DIR` (default `~/.prsocial-logs`), nama `run-YYYYMMDD-HHMMSS.log`, tiap baris berstempel ISO, dan path-nya dicetak sekali sebagai `Log run: <path>`. Hanya 30 berkas terbaru yang disimpan; yang lebih lama dihapus saat berkas log run dibuat. Bila berkas gagal dibuat, runner lanjut ke stdout saja.
 - `empty` berarti server tidak punya order untuk akun itu saat ini, bukan error; jalankan `--watch` atau coba lagi nanti.
 - `PRSOCIAL_DELAY_MULT` (default 2) mengalikan jeda layanan antar-order; `PRSOCIAL_JITTER_MS` (default 8000) menambah jeda acak. Ini pacing sopan terhadap rate limit, bukan teknik menghindari deteksi.
 - `PRSOCIAL_HEADLESS=0` memaksa jendela browser terlihat saat run; default headless agar stabil di X11.
@@ -192,4 +195,4 @@ Catatan API PR.SOCIAL (diukur 2026-12-11):
 - `GET /accounts/confirm?post=1` menjawab `confirm_unavailable` saat tidak ada post konfirmasi tersedia.
 - `available` di `/services` adalah jumlah order terbuka global, bukan jumlah yang akan ditawarkan ke akun Anda. `empty` dengan `available > 0` normal: order bisa sudah pernah dikerjakan akun itu, sudah member, beda negara, atau di-ignore dalam 24 jam terakhir.
 
-Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`, `PRSOCIAL_JOURNAL`.
+Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`, `PRSOCIAL_JOURNAL`, `PRSOCIAL_LOG_DIR` (default `~/.prsocial-logs`), `PRSOCIAL_WATCH_CYCLES` (`0` berarti tanpa batas).

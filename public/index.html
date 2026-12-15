@@ -513,8 +513,8 @@ function loadAutoState() {
     if (!saved || typeof saved !== 'object' || !saved.on) return null;
     if (saved.current && (saved.current.order_id == null || !saved.current.account)) saved.current = null;
     if (!saved.current && !saved.cooldownUntil) return null;
-    if (!saved.stats || typeof saved.stats !== 'object') saved.stats = { taken: 0, reported: 0, skipped: 0 };
-    else saved.stats = { taken: +saved.stats.taken || 0, reported: +saved.stats.reported || 0, skipped: +saved.stats.skipped || 0 };
+    if (!saved.stats || typeof saved.stats !== 'object') saved.stats = { taken: 0, reported: 0, skipped: 0, retried: 0 };
+    else saved.stats = { taken: +saved.stats.taken || 0, reported: +saved.stats.reported || 0, skipped: +saved.stats.skipped || 0, retried: +saved.stats.retried || 0 };
     if (!Array.isArray(saved.log)) saved.log = [];
     return saved;
   } catch (e) {}
@@ -1101,10 +1101,21 @@ async function autoTakeNext() {
   }
 }
 
+// Lapor ulang kegagalan sesaat. Kode permanen tidak diulang karena menunggu
+// tidak akan mengubah jawaban server.
+var AUTO_RETRY_DELAYS = [4000, 9000];
+function autoRetryable(code) {
+  if (!code) return true; // galat jaringan tanpa kode
+  if (AUTO_ACCOUNT_BLOCKED.indexOf(code) !== -1) return false;
+  return ['order_closed', 'order_not_taken', 'order_not_found'].indexOf(code) === -1;
+}
+
 async function autoReportCurrent(source) {
   const a = autoCurrent;
   if (!a || !autoOn || autoBusy) return;
-  const byTimer = source === 'auto';
+  // Percobaan ulang mewarisi sumber aslinya: lapor otomatis tetap dianggap
+  // lapor otomatis agar pengaman mode penuh tidak melemah.
+  const byTimer = source === 'retry' ? !!a.retryFromTimer : source === 'auto';
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   // Pengaman mode penuh: timer hanya boleh lapor bila belum dibatalkan.
   // Bila timer lama terlanjur jalan setelah batal, jangan panggil /check.
@@ -1136,7 +1147,8 @@ async function autoReportCurrent(source) {
       } catch (e) {
         failCode = e.code || null;
         failMsg = e.message || '';
-        if (e.code === 'order_not_taken') ok = await settleViaReport(a);
+        // Percobaan ulang tidak mengulang fallback /report: order_not_taken sudah final.
+        if (e.code === 'order_not_taken' && source !== 'retry') ok = await settleViaReport(a);
         else { toast(e.message, 'err'); ok = false; }
       }
     }
@@ -1159,6 +1171,22 @@ async function autoReportCurrent(source) {
     autoStatus('Menunggu jeda ' + autoWaitText(waitMs) + '…');
     autoLog('Menunggu jeda ' + autoWaitText(waitMs) + ' sebelum order berikut.');
     autoSchedule(waitMs, autoTakeNext);
+  } else if (autoRetryable(failCode) && (a.retried || 0) < AUTO_RETRY_DELAYS.length) {
+    // Kegagalan sesaat diulang dulu sebelum pengaman mana pun dijalankan.
+    a.retried = (a.retried || 0) + 1;
+    autoStats.retried = (autoStats.retried || 0) + 1;
+    a.retryFromTimer = byTimer;
+    var totalAttempt = AUTO_RETRY_DELAYS.length + 1;
+    var wait = AUTO_RETRY_DELAYS[a.retried - 1] || AUTO_RETRY_DELAYS[AUTO_RETRY_DELAYS.length - 1];
+    autoLog('Laporan order #' + a.order_id + ' gagal (' + (failMsg || failCode || 'error') + '). Percobaan ulang ' + a.retried + ' dari ' + totalAttempt + ' dalam ' + autoWaitText(wait) + '.');
+    // autoCurrent dipasang lagi agar baris assignment tetap tampil.
+    autoCurrent = a;
+    autoStatus('Menunggu lapor ulang (percobaan ' + a.retried + ' dari ' + totalAttempt + ')…');
+    autoButtons();
+    // Bila pengguna menekan Berhenti saat menunggu, autoStop membatalkan timer
+    // ini dan autoOn menjadi false, jadi lapor ulang tidak ikut jalan.
+    autoSchedule(wait, function () { if (autoOn) autoReportCurrent('retry'); });
+    return;
   } else if (autoFull && byTimer) {
     // Pengaman mode penuh: lapor otomatis yang gagal WAJIB berhenti total.
     // Assignment tetap di tabel; tugas yang belum dikerjakan tidak dilaporkan ulang.
@@ -1183,7 +1211,7 @@ function autoStart() {
   autoReadFullSettings();
   autoOn = true;
   autoServiceId = +document.getElementById('selService').value;
-  autoStats = { taken: 0, reported: 0, skipped: 0 };
+  autoStats = { taken: 0, reported: 0, skipped: 0, retried: 0 };
   autoStatus('Siap');
   autoLog('Mode otomatis dimulai untuk @' + account + (autoFull ? '. Mode PENUH: sesudah order diambil, dashboard lapor sendiri setelah ' + autoFullWaitSec + ' detik. Kerjakan tiap order di Instagram dalam waktu itu.' : '. Saya ambil order sekarang.'));
   autoButtons();

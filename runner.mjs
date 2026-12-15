@@ -12,7 +12,7 @@
 // Key dibaca dari .env (PRSOCIAL_API_KEY), tidak pernah dicetak.
 
 import { chromium, request } from 'playwright-core';
-import { appendFileSync, existsSync, readFileSync, readlinkSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,7 +26,10 @@ const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
 const WATCH = process.argv.includes('--watch');
 const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
-const WATCH_CYCLES = Number(process.env.PRSOCIAL_WATCH_CYCLES || 20);
+// Catatan per run: terminal bisa ditutup, tapi jejak run tetap perlu dibaca
+// sesudahnya. Semua baris log() ikut ditulis ke berkas di direktori ini.
+const LOG_DIR = process.env.PRSOCIAL_LOG_DIR || join(homedir(), '.prsocial-logs');
+const WATCH_CYCLES = parseWatchCycles(process.env.PRSOCIAL_WATCH_CYCLES);
 // Pengali jeda antar-order. Delay layanan 15 dtk jadi 30 dtk; jitter menghindari
 // pola klik yang terlalu seragam. Ini pacing sopan, bukan teknik evasion.
 const DELAY_MULT = Number(process.env.PRSOCIAL_DELAY_MULT || 2);
@@ -56,8 +59,81 @@ function loadKey() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jittered = (ms) => ms + Math.random() * JITTER_MS;
 
+// 0 berarti tanpa batas: satu putaran penuh bisa butuh menit, jadi jumlah tetap
+// selalu kehabisan sebelum order langka datang. Nilai aneh kembali ke 20, bukan
+// Infinity, supaya salah ketik env tidak diam diam membuat proses hidup selamanya.
+export function parseWatchCycles(raw) {
+  if (raw === undefined || raw === null || raw === '') return 20;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 20;
+  if (n === 0) return Infinity;
+  if (n < 0) return 20;
+  return Math.floor(n);
+}
+
+// Nama berkas log per run. Detik ikut supaya dua run di menit yang sama tidak
+// saling menimpa.
+export function logFileName(date) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `run-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}.log`;
+}
+
+// Urut nama = urut waktu karena formatnya YYYYMMDD-HHMMSS. Berkas lain di
+// direktori yang sama tidak boleh ikut dihapus.
+export function oldLogsToDelete(names, keep) {
+  const valid = names.filter((name) => /^run-\d{8}-\d{6}\.log$/.test(name)).sort();
+  return valid.slice(0, Math.max(0, valid.length - Math.max(0, keep)));
+}
+
+let logFile = null;
+let logFileFailed = false;
+
+// Berkas log dibuat saat baris pertama, bukan saat modul dimuat: run --login
+// dan dry-run juga menulis log, tapi kegagalan disk di situ tidak boleh
+// menghentikan apa pun.
+function ensureLogFile() {
+  if (logFile || logFileFailed) return logFile;
+  const path = join(LOG_DIR, logFileName(new Date()));
+  try {
+    mkdirSync(LOG_DIR, { recursive: true });
+    // Kosongkan lebih dulu supaya berkas dari run sebelumnya di detik yang sama
+    // tidak tercampur; path baru dipakai bila penulisan perdana berhasil.
+    writeFileSync(path, '');
+    logFile = path;
+    rotateLogs();
+  } catch (e) {
+    // Satu kegagalan langsung mematikan jalur berkas: disk penuh tidak boleh
+    // mengulang galat yang sama untuk setiap baris log.
+    logFileFailed = true;
+    console.log(`Log file gagal dibuat, lanjut ke stdout saja. (${String(e.message).split('\n')[0]})`);
+  }
+  if (logFile) console.log(`Log run: ${logFile}`);
+  return logFile;
+}
+
+// Gagal menghapus satu berkas tidak boleh menahan run: pembersihan ini
+// kenyamanan, bukan syarat jalan.
+function rotateLogs() {
+  try {
+    const names = readdirSync(LOG_DIR).filter((name) => /^run-\d{8}-\d{6}\.log$/.test(name));
+    for (const name of oldLogsToDelete(names, 30)) unlinkSync(join(LOG_DIR, name));
+  } catch { /* abaikan: rotasi bersifat opsional */ }
+}
+
 function log(msg) {
-  console.log(`[${new Date().toLocaleTimeString('id-ID')}] ${msg}`);
+  const line = `[${new Date().toLocaleTimeString('id-ID')}] ${msg}`;
+  console.log(line);
+  const file = ensureLogFile();
+  if (!file) return;
+  // Stempel ISO di berkas supaya jam lokal terminal tidak menyesatkan saat run
+  // dibaca dari mesin lain. Tidak ada fsync: log run tidak boleh memperlambat aksi.
+  try {
+    appendFileSync(file, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch (e) {
+    logFile = null;
+    logFileFailed = true;
+    console.log(`Log file gagal dibuat, lanjut ke stdout saja. (${String(e.message).split('\n')[0]})`);
+  }
 }
 
 class ApiError extends Error {
@@ -1031,10 +1107,25 @@ async function main() {
       await prepareAccount();
       await (useBatch ? runBatchPass() : runPass());
     } else {
-      for (let cycle = 1; cycle <= WATCH_CYCLES; cycle++) {
+      // Penghitung, bukan batas atas loop: WATCH_CYCLES bisa Infinity dan
+      // membandingkan dengan Infinity tidak pernah berhenti dengan benar.
+      const cycleLimit = WATCH_CYCLES === Infinity ? 'tanpa batas' : WATCH_CYCLES;
+      for (let cycle = 1; cycleLimit === 'tanpa batas' || cycle <= cycleLimit; cycle++) {
         const before = done;
-        await prepareAccount();
-        await (useBatch ? runBatchPass() : runPass());
+        try {
+          await prepareAccount();
+          await (useBatch ? runBatchPass() : runPass());
+        } catch (e) {
+          // Satu putaran gagal bukan alasan menghentikan runner: penyebab
+          // umumnya transien (halaman lambat, koneksi putus). Sesi mati
+          // dikecualikan karena mengulanginya hanya menghasilkan galat sama.
+          if (String(e.message).includes('Sesi Instagram butuh perhatian')) {
+            log(`Putaran ${cycle} dihentikan: ${e.message}`);
+            log('Run watch dihentikan karena sesi Instagram butuh perhatian. Jalankan: node runner.mjs --login');
+            throw e;
+          }
+          log(`Putaran ${cycle} gagal: ${String(e.message).split('\n')[0]}. Lanjut putaran berikutnya.`);
+        }
         if (done > before) log(`Putaran ${cycle}: ${done - before} order dilaporkan.`);
         if (done >= MAX_ORDERS) break;
         // Ikuti backoff terpanjang yang tersisa, bukan jeda tetap: polling rapat
@@ -1044,7 +1135,7 @@ async function main() {
         for (const until of cooldownUntil.values()) longest = Math.max(longest, until - now);
         const base = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
         const waitMs = Math.max(base, Math.min(longest, BACKOFF_MAX_MS));
-        log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk (backoff terpanjang) lalu coba lagi (maks ${WATCH_CYCLES} putaran).`);
+        log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk (backoff terpanjang) lalu coba lagi (maks ${cycleLimit} putaran).`);
         await sleep(waitMs);
       }
     }

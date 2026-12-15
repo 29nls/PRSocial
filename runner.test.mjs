@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, parseWatchCycles, logFileName, oldLogsToDelete } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -106,4 +106,33 @@ test('backoff tumbuh eksponensial dan berhenti di batas', async () => {
   assert.equal(nextBackoff(4, 90000, 600000), 600000); // cap
   assert.equal(nextBackoff(9, 90000, 600000), 600000);
   assert.equal(nextBackoff(0, 90000, 600000), 90000); // dijepit ke 1
+});
+
+test('putaran watch: 0 tanpa batas, nilai aneh kembali ke 20', () => {
+  assert.equal(parseWatchCycles(0), Infinity);
+  assert.equal(parseWatchCycles('0'), Infinity);
+  assert.equal(parseWatchCycles(5), 5);
+  assert.equal(parseWatchCycles('7'), 7);
+  // Tidak diisi sama sekali dan isian rusak sama sama jatuh ke jumlah aman.
+  assert.equal(parseWatchCycles(undefined), 20);
+  assert.equal(parseWatchCycles('abc'), 20);
+  assert.equal(parseWatchCycles(-3), 20);
+});
+
+test('nama berkas log run memakai waktu lokal berformat padat', () => {
+  // Bug yang dicegah: bulan 0-based bocor ke nama berkas tanpa +1.
+  const d = new Date(2026, 0, 5, 7, 8, 9);
+  assert.equal(logFileName(d), 'run-20260105-070809.log');
+  assert.equal(logFileName(new Date(2026, 11, 31, 23, 59, 59)), 'run-20261231-235959.log');
+});
+
+test('rotasi log hanya menghapus run lama sesuai urutan nama', () => {
+  const names = ['run-20260101-000000.log', 'run-20260102-000000.log', 'run-20260103-000000.log', 'run-20260104-000000.log', 'notes.txt'];
+  // Dua tertua dibuang, berkas asing tidak pernah ikut.
+  assert.deepEqual(oldLogsToDelete(names, 2), ['run-20260101-000000.log', 'run-20260102-000000.log']);
+  assert.deepEqual(oldLogsToDelete(names, 0), ['run-20260101-000000.log', 'run-20260102-000000.log', 'run-20260103-000000.log', 'run-20260104-000000.log']);
+  // Jumlah berkas di bawah batas simpan berarti tidak ada yang dihapus.
+  assert.deepEqual(oldLogsToDelete(['run-20260101-000000.log'], 30), []);
+  assert.deepEqual(oldLogsToDelete([], 30), []);
+  assert.deepEqual(oldLogsToDelete(['notes.txt', 'run-x.log'], 0), []);
 });
