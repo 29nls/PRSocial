@@ -128,9 +128,9 @@ Catatan: URL produksi terbuka, tetapi dashboard dan proxy API terkunci login API
 
 Browser menyimpan data berikut di `localStorage`:
 
-- `prsocial.assignments` — order yang sedang aktif. Order yang sudah lewat batas waktu dibuang saat halaman dimuat ulang.
-- `prsocial.auto` — keadaan mode otomatis, supaya mode dapat dilanjutkan setelah halaman dimuat ulang.
-- `prsocial.earnings` — catatan penghasilan lokal. Catatan ini hanya perkiraan dari laporan yang diterima server. Catatan ini bukan saldo resmi PR.SOCIAL.
+- `prsocial.assignments`: order yang sedang aktif. Order yang sudah lewat batas waktu dibuang saat halaman dimuat ulang.
+- `prsocial.auto`: keadaan mode otomatis, supaya mode dapat dilanjutkan setelah halaman dimuat ulang.
+- `prsocial.earnings`: catatan penghasilan lokal. Catatan ini hanya perkiraan dari laporan yang diterima server. Catatan ini bukan saldo resmi PR.SOCIAL.
 
 Data ini hanya ada di browser Anda. Data ini tidak dikirim ke server lain.
 
