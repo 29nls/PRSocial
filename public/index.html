@@ -223,6 +223,7 @@
         <button class="btn gray" id="btnAutoStop" type="button" disabled>Berhenti</button>
         <button class="btn" id="btnAutoDone" type="button" disabled>Sudah saya kerjakan</button>
       </div>
+      <div id="autoStats" class="muted" style="margin-top:8px" role="status">Diambil 0 · Dilaporkan 0 · Dilewati 0</div>
       <div id="autoCountdownBox" style="display:none;margin-top:10px;border:1px solid #b58900;background:#fdf3d7;padding:10px 12px;border-radius:8px;font-size:14px">
         <div id="autoCountdownText" style="font-weight:700">Lapor otomatis dalam 0:00</div>
         <p class="muted" style="margin-top:4px">Kerjakan order di Instagram sekarang. Bila belum selesai, klik Batalkan lapor. Dashboard tidak akan lapor sendiri setelah dibatalkan.</p>
@@ -472,14 +473,14 @@ function renderEarnings() {
   const todayRows = earnings.filter(e => e.date === today);
   const todayEl = document.getElementById('earningsToday');
   const countEl = document.getElementById('earningsCountToday');
-  if (todayEl) todayEl.textContent = fmtUSD(todayRows.reduce((sum, e) => sum + Number(e.reward || 0), 0));
+  if (todayEl) todayEl.textContent = fmtUSD(todayRows.reduce((sum, e) => sum + n0(e.reward), 0));
   if (countEl) countEl.textContent = todayRows.length;
   if (!earnings.length) { box.innerHTML = '<div class="empty">Belum ada laporan berhasil yang dicatat di browser ini.</div>'; return; }
   const groups = new Map();
   for (const e of earnings) {
     const key = e.date + '|' + e.account;
     const g = groups.get(key) || { date: e.date, account: e.account, count: 0, total: 0 };
-    g.count++; g.total += Number(e.reward || 0);
+    g.count++; g.total += n0(e.reward);
     groups.set(key, g);
   }
   const rows = [...groups.values()].sort((a, b) => b.date.localeCompare(a.date) || a.account.localeCompare(b.account));
@@ -526,6 +527,9 @@ function clearAutoState() {
 }
 
 function toast(msg, kind) {
+  // Halaman sedang menuju /login: toast hanya kilas sebelum navigasi dan bisa
+  // menimpa pesan lain, jadi tidak perlu ditampilkan.
+  if (loginRedirectScheduled()) return;
   const t = document.getElementById('toast');
   t.className = 'toast ' + (kind || '');
   t.textContent = msg;
@@ -533,12 +537,36 @@ function toast(msg, kind) {
   t._hide = setTimeout(() => t.classList.add('hide'), 4500);
 }
 
+// Penanda redirect ke /login yang sudah dijadwalkan. Halaman sedang dibuang,
+// jadi tombol tidak boleh masuk keadaan "sedang memuat" lagi: kalau tidak,
+// semua klik berikutnya selama navigasi berjalan memicu request baru.
+// sessionStorage dipakai sebagai penanda kedua: init halaman berjalan setelah
+// event load, jadi balasan 401 bisa tiba lebih dulu daripada fungsi ini.
+var LOGIN_GUARD_KEY = 'prsocial.loginRedirect';
+function loginRedirectScheduled() {
+  return loginRedirectPending || sessionStorage.getItem(LOGIN_GUARD_KEY) === '1';
+}
+var loginRedirectPending = false;
+function redirectToLogin() {
+  if (loginRedirectPending) return true;
+  loginRedirectPending = true;
+  try { sessionStorage.setItem(LOGIN_GUARD_KEY, '1'); } catch (e) {}
+  // Hanya kirim tujuan lokal yang bukan halaman masuk. Tanpa ini, 401 yang
+  // terus berulang (misalnya cookie ditolak) membuat /login?next=/login?next=/…
+  // bercabang dan tidak pernah berhenti memuat.
+  var next = location.pathname + location.search;
+  if (!/^\/(?!\/)/.test(next) || /^\/(login|logout)\b/.test(next)) next = '/';
+  location.href = '/login?next=' + encodeURIComponent(next);
+  return true;
+}
+
 async function api(path, opts) {
+  if (loginRedirectScheduled()) throw new Error('Sesi berakhir. Silakan masuk lagi.');
   const res = await fetch(BASE + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
   // Sesi kedaluwarsa: kembali ke halaman masuk, jangan biarkan dashboard
   // menampilkan error JSON mentah sampai pengguna menekan tombol berulang kali.
   if (res.status === 401) {
-    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+    redirectToLogin();
     throw new Error('Sesi berakhir. Silakan masuk lagi.');
   }
   let data;
@@ -579,7 +607,10 @@ function errText(d) {
 }
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-function fmtUSD(n) { return '$' + Number(n || 0).toFixed(5); }
+// Nilai yang tidak dikirim server jangan tampil sebagai $0.00000 (terbaca
+// "reward nol"), cukup strip. Jumlah berhitung tetap memakai 0 lewat n0().
+function n0(n) { const v = Number(n); return isFinite(v) ? v : 0; }
+function fmtUSD(n) { return (n === undefined || n === null || n === '' || !isFinite(Number(n))) ? '–' : '$' + Number(n).toFixed(5); }
 
 // Link order hanya dirender untuk URL yang aman. Order Instagram wajib https
 // di instagram.com; order traffic boleh http/https. URL lain tampil sebagai teks.
@@ -628,7 +659,7 @@ function isCurrentLoad(name, token) { return !!token && loadGen[name] === token;
 // dinonaktifkan selama muat, dan label dipulihkan walau request gagal.
 var refreshGuard = new Set();
 async function refreshVia(btn, fn) {
-  if (!btn || refreshGuard.has(btn.id)) return;
+  if (!btn || refreshGuard.has(btn.id) || loginRedirectScheduled()) return;
   const label = btn.textContent;
   refreshGuard.add(btn.id);
   btn.disabled = true;
@@ -638,27 +669,32 @@ async function refreshVia(btn, fn) {
 }
 
 // ---------- Health ----------
+// Timeout health lebih pendek dari probe 30 dtk, supaya probe berikutnya tidak
+// jatuh ke sakelar "probe masih jalan" di atas dan membuat indikator tersangkut.
 async function loadHealth() {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('health');
   if (!token) return;
   const dot = document.getElementById('healthDot');
   const txt = document.getElementById('healthText');
   try {
-    const res = await fetch(BASE + '/health');
+    const res = await fetch(BASE + '/health', { signal: AbortSignal.timeout(10000) });
     if (!isCurrentLoad('health', token)) return;
-    if (res.status === 401) { location.href = '/login?next=/'; return; }
+    if (res.status === 401) { redirectToLogin(); return; }
     const h = await res.json();
     if (!isCurrentLoad('health', token)) return;
     if (h.ok) { dot.className = 'dot ok'; txt.textContent = 'API sehat · v' + h.version + (h.redis ? ' · engine aktif' : ' · engine mati'); }
     else { dot.className = 'dot bad'; txt.textContent = 'API bermasalah'; }
   } catch {
     if (!isCurrentLoad('health', token)) return;
+    if (redirectToLogin()) return;
     dot.className = 'dot bad'; txt.textContent = 'Tidak bisa terhubung ke API';
   } finally { endLoad('health', token); }
 }
 
 // ---------- Services ----------
 async function loadServices(force) {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('services', force);
   if (!token) return;
   const box = document.getElementById('servicesBox');
@@ -679,7 +715,7 @@ async function loadServices(force) {
 
     const sel = document.getElementById('selService');
     const prevService = sel.value;
-    sel.innerHTML = services.map(s => '<option value="' + esc(s.service_id) + '">' + esc(s.name) + ', ' + fmtUSD(s.reward) + ' (' + esc(s.available || 0) + ' terbuka)</option>').join('');
+    sel.innerHTML = services.map(s => '<option value="' + esc(s.service_id) + '">' + esc(s.name) + ', ' + (s.reward == null ? '–' : fmtUSD(s.reward)) + ' (' + esc(s.available || 0) + ' terbuka)</option>').join('');
     if (prevService && services.some(s => String(s.service_id) === prevService)) sel.value = prevService;
   } catch (e) {
     if (!isCurrentLoad('services', token)) return;
@@ -690,6 +726,7 @@ async function loadServices(force) {
 
 // ---------- Accounts ----------
 async function loadAccounts(force) {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('accounts', force);
   if (!token) return;
   const box = document.getElementById('accountsBox');
@@ -776,6 +813,24 @@ function addAssignment(order_id, url, account, serviceName, reward, mode) {
   renderAssignments();
 }
 
+// Membuang satu baris assignment tanpa me-render ulang seluruh tabel. Render
+// ulang HTML membuang tombol yang sedang fokus (fokus jatuh ke body) dan
+// memasang listener baru pada semua baris, jadi baris dihapus in-place.
+function removeAssignmentRow(orderId, account) {
+  const box = document.getElementById('assignBox');
+  const row = [...box.querySelectorAll('[data-ignore-order]')].find(b => +b.dataset.ignoreOrder === +orderId && b.dataset.ignoreAccount === account);
+  const tr = row ? row.closest('tr') : null;
+  if (!tr) { renderAssignments(); return; }
+  // Fokus dipindah ke tombol sejenis di baris terdekat sebelum baris dibuang,
+  // supaya pengguna keyboard tidak jatuh ke body.
+  const next = tr.nextElementSibling && tr.nextElementSibling.querySelector('[data-ignore-order]');
+  const prev = tr.previousElementSibling && tr.previousElementSibling.querySelector('[data-ignore-order]');
+  (next || prev || null)?.focus();
+  tr.remove();
+  const left = box.querySelectorAll('[data-ignore-order]').length;
+  if (!left) box.innerHTML = '<div class="empty">Belum ada assignment.</div>';
+}
+
 function renderAssignments() {
   const box = document.getElementById('assignBox');
   saveAssignments();
@@ -794,9 +849,20 @@ function renderAssignments() {
           '<button class="btn gray sm" type="button" data-ignore-order="' + esc(a.order_id) + '" data-ignore-account="' + esc(a.account) + '"' + autoDis + '>Lepas</button>' +
         '</div></td></tr>';
     }).join('') + '</tbody></table>';
-  box.querySelectorAll('[data-confirm-order]').forEach(b => b.addEventListener('click', () => confirmAssignment(+b.dataset.confirmOrder, b.dataset.confirmAccount, b)));
-  box.querySelectorAll('[data-ignore-order]').forEach(b => b.addEventListener('click', () => ignoreAssignment(+b.dataset.ignoreOrder, b.dataset.ignoreAccount, b)));
 }
+
+// Satu listener untuk seluruh tabel assignment, dipasang sekali. Sebelumnya
+// setiap render memasang listener ke semua tombol, dan listener "Selesai"
+// mendahului "Lepas" sehingga klik dari kode bisa menjalankan handler baris
+// lain. Identitas baris sekarang diambil dari tombol yang benar-benar menjadi
+// target event, bukan dari variabel closure saat render.
+function onAssignBoxClick(e) {
+  const btn = e.target.closest && e.target.closest('[data-confirm-order], [data-ignore-order]');
+  if (!btn) return;
+  if (btn.hasAttribute('data-confirm-order')) confirmAssignment(+btn.dataset.confirmOrder, btn.dataset.confirmAccount, btn);
+  else ignoreAssignment(+btn.dataset.ignoreOrder, btn.dataset.ignoreAccount, btn);
+}
+document.getElementById('assignBox').addEventListener('click', onAssignBoxClick);
 
 // Satu request ambil order pada satu waktu. Klik "Ambil order" lalu "Ambil
 // batch" beruntun tidak boleh jalan bersamaan; kalau tidak, dua request
@@ -819,7 +885,7 @@ async function getOrderSingle() {
     const reward = r.reward != null ? r.reward : (service ? service.reward : 0);
     addAssignment(r.id, r.url, account, service ? service.name : '', reward, 'single');
     toast('Order #' + r.id + ' diambil untuk @' + account + '. Kerjakan dalam 10 menit.', 'ok');
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!loginRedirectPending) toast(e.message, 'err'); }
   finally { orderTakeBusy = false; btn.disabled = !!autoOn; }
 }
 
@@ -839,7 +905,7 @@ async function getOrdersBatch() {
     const batchReward = service ? service.reward : 0;
     for (const o of orders) addAssignment(o.order_id, o.url, o.account, service ? service.name : '', o.reward != null ? o.reward : batchReward, 'batch');
     toast('Batch: ' + orders.length + ' order diambil.', 'ok');
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!loginRedirectPending) toast(e.message, 'err'); }
   finally { orderTakeBusy = false; btn.disabled = !!autoOn; }
 }
 
@@ -1026,6 +1092,16 @@ function autoLog(msg) {
   autoLogLines.unshift('[' + t + '] ' + msg);
   if (autoLogLines.length > 8) autoLogLines.length = 8;
   box.textContent = autoLogLines.join('\n');
+  autoStatsText();
+}
+
+// Angka mode otomatis sebelumnya hanya hidup di variabel: UI bisa terlihat
+// aktif tanpa bukti apa pun bahwa order benar-benar diambil/dilaporkan.
+function autoStatsText() {
+  const el = document.getElementById('autoStats');
+  if (!el) return;
+  const s = autoStats || {};
+  el.textContent = 'Diambil ' + (+s.taken || 0) + ' · Dilaporkan ' + (+s.reported || 0) + ' · Dilewati ' + (+s.skipped || 0);
 }
 
 function autoStatus(text) {
@@ -1189,14 +1265,19 @@ async function autoReportRun(a, source) {
   // Percobaan ulang mewarisi sumber aslinya: lapor otomatis tetap dianggap
   // lapor otomatis agar pengaman mode penuh tidak melemah.
   const byTimer = source === 'retry' ? !!a.retryFromTimer : source === 'auto';
-  if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+  // Timer lama hanya dibatalkan untuk sumber timer. Laporan manual tidak boleh
+  // mematikan pengingat lapor otomatis yang sudah dijadwalkan untuk order ini,
+  // karena kegagalan manual tidak menghentikan hitung mundur mode penuh.
+  if (byTimer && autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
   // Pengaman mode penuh: timer hanya boleh lapor bila belum dibatalkan.
   // Bila timer lama terlanjur jalan setelah batal, jangan panggil /check.
   if (byTimer && autoReportCancelled) {
     autoLog('Pengaman mode penuh: timer lapor order #' + a.order_id + ' diabaikan karena lapor otomatis sudah dibatalkan.');
     return;
   }
-  autoReportAt = 0;
+  // Tanpa timer aktif, penanda hitung mundur harus ikut dilepas supaya UI
+  // tidak menampilkan "Lapor otomatis dalam …" yang tidak akan pernah jalan.
+  if (!autoTimer) autoReportAt = 0;
   autoBusy = true;
   autoCurrent = null;
   autoButtons();
@@ -1237,6 +1318,7 @@ async function autoReportRun(a, source) {
   if (pendingWatchConfirm) watchConfirm(a.account);
   if (ok) {
     autoStats.reported++;
+    autoStatsText();
     autoLog('Order #' + a.order_id + ' dilaporkan ke server.');
     const serviceId = +document.getElementById('selService').value;
     const service = services.find(s => s.service_id === serviceId);
@@ -1255,6 +1337,9 @@ async function autoReportRun(a, source) {
     // autoCurrent dipasang lagi agar baris assignment tetap tampil.
     autoCurrent = a;
     autoStatus('Menunggu lapor ulang (percobaan ' + a.retried + ' dari ' + totalAttempt + ')…');
+    // Pengingat lapor otomatis tetap berjalan selama percobaan ulang: sumber
+    // timer mewariskan tenggat aslinya, laporan manual memakai sisa tunggu.
+    if (autoFull && !autoReportAt) autoReportAt = Date.now() + (a.fullWaitSec || autoFullWaitSec) * 1000;
     autoButtons();
     // Bila pengguna menekan Berhenti saat menunggu, autoStop membatalkan timer
     // ini dan autoOn menjadi false, jadi lapor ulang tidak ikut jalan.
@@ -1303,6 +1388,7 @@ function autoResume() {
   autoServiceId = saved.serviceId || 0;
   autoStats = saved.stats || { taken: 0, reported: 0, skipped: 0 };
   autoLogLines = Array.isArray(saved.log) ? saved.log : [];
+  autoStatsText();
   autoCooldownUntil = saved.cooldownUntil > Date.now() ? saved.cooldownUntil : 0;
   autoFull = !!saved.full;
   autoFullWaitSec = saved.fullWaitSec >= 15 && saved.fullWaitSec <= 600 ? saved.fullWaitSec : 90;
@@ -1464,18 +1550,21 @@ async function ignoreAssignment(orderId, account, btn) {
   if (assignmentBusy.has(key)) return;
   assignmentBusy.add(key);
   if (btn) btn.disabled = true;
+  let removed = false;
   try {
     await api('/ignore?order_id=' + a.order_id + '&account_identity=' + encodeURIComponent(a.account));
-    removeAssignment(a);
+    removed = true;
     toast('Assignment dilepas. Order tidak ditawarkan ke akun ini ~24 jam.', 'ok');
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!loginRedirectPending) toast(e.message, 'err'); }
   finally { assignmentBusy.delete(key); if (btn) btn.disabled = false; }
+  if (removed) removeAssignmentRow(a.order_id, a.account);
 }
 
 // ---------- Website Traffic ----------
 let trafficTaken = [];
 
 async function loadTrafficServices(force) {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('trafficServices', force);
   if (!token) return;
   const box = document.getElementById('trafficServicesBox');
@@ -1546,6 +1635,7 @@ function applyTrafficBlockedState() {
 }
 
 async function loadTrafficOrders(force) {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('trafficOrders', force);
   if (!token) return;
   const box = document.getElementById('trafficOrdersBox');
@@ -1584,6 +1674,7 @@ async function takeTrafficOrder(orderId, btn) {
 }
 
 async function loadTrafficTaken(force) {
+  if (loginRedirectScheduled()) return;
   const token = beginLoad('trafficTaken', force);
   if (!token) return;
   const box = document.getElementById('trafficTakenBox');
@@ -1616,7 +1707,7 @@ async function reportTraffic(i, done, btn) {
   if (!o) return;
   const input = document.getElementById('tdel-' + i);
   const delivered = input ? +input.value : NaN;
-  if (!delivered || delivered < 0) { toast('Isi jumlah delivered dulu.', 'err'); return; }
+  if (!delivered || delivered < 0) { toast('Isi jumlah delivered dulu.', 'err'); input.focus(); return; }
   const key = o.order_id;
   if (trafficReportBusy.has(key)) return;
   trafficReportBusy.add(key);
@@ -1626,10 +1717,10 @@ async function reportTraffic(i, done, btn) {
   try {
     const d = await api('/traffic/report', { method: 'POST', body: JSON.stringify(body) });
     const r = (d.results || [])[0] || {};
-    if (r.ok) toast('Delivered ' + delivered + ' dilaporkan. Dibayar: ' + fmtUSD(r.earned || 0) + ' (' + (r.paid_visits || 0) + ' kunjungan).', 'ok');
+    if (r.ok) toast('Delivered ' + delivered + ' dilaporkan. Dibayar: ' + fmtUSD(r.earned) + ' (' + (r.paid_visits || 0) + ' kunjungan).', 'ok');
     else toast('Report gagal: ' + (r.error || 'tidak diketahui'), 'err');
     await loadTrafficTaken(true);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!loginRedirectPending) toast(e.message, 'err'); }
   finally { trafficReportBusy.delete(key); if (btn) btn.disabled = false; }
 }
 
@@ -1637,11 +1728,16 @@ async function releaseTraffic(i) {
   const o = trafficTaken[i];
   if (!o) return;
   if (!confirm('Release order #' + o.order_id + '? Order kembali ke daftar; yang sudah dilaporkan tetap dibayar.')) return;
+  const btn = document.activeElement;
   try {
     await api('/traffic/release', { method: 'POST', body: JSON.stringify({ order_ids: [o.order_id] }) });
     toast('Order #' + o.order_id + ' dilepas.', 'ok');
     await loadTrafficTaken(true); await loadTrafficOrders(true);
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { if (!loginRedirectPending) toast(e.message, 'err'); }
+  // Tabel sudah dirender ulang: kembalikan fokus ke tombol Release berikutnya
+  // agar pengguna keyboard tidak jatuh ke body setelah dialog.
+  if (btn && btn !== document.body && btn.isConnected && btn.focus) btn.focus();
+  else { const next = document.querySelector('[data-trelease]'); if (next) next.focus(); }
 }
 
 // Muat ulang semua data traffic. force=true dari klik pengguna agar request
@@ -1695,10 +1791,16 @@ document.getElementById('newUsernames').addEventListener('keydown', e => { if (e
 
 loadAssignments(); renderAssignments();
 loadEarnings(); renderEarnings();
+autoStatsText();
 autoNotifyStatusText();
 if (assignments.length) toast(assignments.length + ' assignment dipulihkan dari sesi sebelumnya.', '');
-loadHealth(); loadTrafficAll();
-Promise.allSettled([loadServices(), loadAccounts()]).then(() => {
+// Saat sesi sudah tidak berlaku, semua loader selesai dengan 401 dan
+// redirectToLogin() dipanggil beberapa kali. Timer di bawah ini dijadwalkan
+// setelahnya, jadi tanpa cek ini permintaan baru terus dibuat selama halaman
+// masih terbuka menuju /login.
+if (!loginRedirectPending) loadHealth();
+if (!loginRedirectPending) loadTrafficAll();
+Promise.allSettled(loginRedirectPending ? [] : [loadServices(), loadAccounts()]).then(() => {
   const saved = loadAutoState();
   if (!saved) return;
   const selAccount = document.getElementById('selAccount');
@@ -1709,7 +1811,10 @@ Promise.allSettled([loadServices(), loadAccounts()]).then(() => {
   if (resumed && autoCurrent) toast('Mode otomatis dipulihkan. Kerjakan order #' + autoCurrent.order_id + ' di Instagram, lalu klik Sudah saya kerjakan.', 'ok');
   else if (resumed) toast('Mode otomatis dipulihkan. Lihat log untuk sisa tunggu cooldown.', '');
 });
-setInterval(loadHealth, 30000);
+setInterval(() => {
+  if (loginRedirectPending) { clearInterval(this); return; }
+  loadHealth();
+}, 30000);
 </script>
 </body>
 </html>
