@@ -25,15 +25,15 @@ const JOURNAL_PATH = process.env.PRSOCIAL_JOURNAL || join(homedir(), '.prsocial-
 const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
 const WATCH = process.argv.includes('--watch');
-const MAX_ORDERS = Number(process.env.PRSOCIAL_MAX_ORDERS || 25);
+const MAX_ORDERS = envNumber('PRSOCIAL_MAX_ORDERS', 25, { integer: true });
 // Catatan per run: terminal bisa ditutup, tapi jejak run tetap perlu dibaca
 // sesudahnya. Semua baris log() ikut ditulis ke berkas di direktori ini.
 const LOG_DIR = process.env.PRSOCIAL_LOG_DIR || join(homedir(), '.prsocial-logs');
 const WATCH_CYCLES = parseWatchCycles(process.env.PRSOCIAL_WATCH_CYCLES);
 // Pengali jeda antar-order. Delay layanan 15 dtk jadi 30 dtk; jitter menghindari
 // pola klik yang terlalu seragam. Ini pacing sopan, bukan teknik evasion.
-const DELAY_MULT = Number(process.env.PRSOCIAL_DELAY_MULT || 2);
-const JITTER_MS = Number(process.env.PRSOCIAL_JITTER_MS || 8000);
+const DELAY_MULT = envNumber('PRSOCIAL_DELAY_MULT', 2);
+const JITTER_MS = envNumber('PRSOCIAL_JITTER_MS', 8000);
 // Run otomatis default headless: lebih stabil di X11 tanpa GPU. --login tetap headed.
 const HEADLESS = process.env.PRSOCIAL_HEADLESS !== '0';
 
@@ -59,16 +59,42 @@ function loadKey() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jittered = (ms) => ms + Math.random() * JITTER_MS;
 
-// 0 berarti tanpa batas: satu putaran penuh bisa butuh menit, jadi jumlah tetap
-// selalu kehabisan sebelum order langka datang. Nilai aneh kembali ke 20, bukan
-// Infinity, supaya salah ketik env tidak diam diam membuat proses hidup selamanya.
-export function parseWatchCycles(raw) {
-  if (raw === undefined || raw === null || raw === '') return 20;
+// Angka env yang pasti masuk akal. NaN, non-finite, nol, dan negatif kembali ke
+// default tercatat: Number('abc') yang dulu lolos membuat MAX_ORDERS tanpa batas
+// dan sleep(NaN) menghapus jeda antar-order. `integer` dipakai batas order
+// supaya 4.7 tidak menjadi 4.7 order, dan hasilnya tidak pernah tanpa batas.
+export function parseEnvNumber(raw, fallback, opts = {}) {
   const n = Number(raw);
-  if (!Number.isFinite(n)) return 20;
-  if (n === 0) return Infinity;
-  if (n < 0) return 20;
-  return Math.floor(n);
+  const rejected = raw === undefined || raw === null || String(raw).trim() === ''
+    || !Number.isFinite(n) || n <= 0;
+  const value = rejected ? fallback : (opts.integer ? Math.floor(n) : n);
+  return { value, rejected };
+}
+
+function envNumber(name, fallback, opts) {
+  const parsed = parseEnvNumber(process.env[name], fallback, opts);
+  if (parsed.rejected && process.env[name] !== undefined) {
+    log(`Env ${name}=${JSON.stringify(process.env[name])} ditolak, pakai default ${fallback}.`);
+  }
+  return parsed.value;
+}
+
+// Jumlah putaran --watch. 0 berarti tanpa batas: satu putaran penuh bisa butuh
+// menit, jadi jumlah tetap selalu kehabisan sebelum order langka datang. Nilai
+// aneh kembali ke 20, bukan Infinity, supaya salah ketik env tidak diam diam
+// membuat proses hidup selamanya.
+export function parseWatchCycles(raw) {
+  // 0 tetap berarti tanpa batas: satu-satunya nilai yang sengaja mematikan
+  // batas putaran, jadi diperiksa sebelum parser umum menolaknya sebagai nol.
+  if (Number(raw) === 0) return Infinity;
+  return parseEnvNumber(raw, 20, { integer: true }).value;
+}
+
+// Satu pintu keputusan sesi mati: sesi, checkpoint, dan captcha menghentikan
+// run karena diulang hasilnya sama. Pakai ini di kedua jalur supaya yang satu
+// tidak pernah melempar dan yang lain tidak pernah menelan.
+export function sessionAbort(code) {
+  return ['session_expired', 'checkpoint', 'captcha'].includes(code);
 }
 
 // Nama berkas log per run. Detik ikut supaya dua run di menit yang sama tidak
@@ -263,6 +289,39 @@ function appendJournal(rec) {
   }
 }
 
+// Order yang menggantung: record terakhir per order_id berstatus `executed`.
+// Kuncinya order_id saja, bukan akun+order, supaya `reported`/`unreported` yang
+// tidak membawa akun tetap menutup order yang dibuka `executed`. `reported`,
+// `unreported`, dan `released` semuanya terminal. Murni: tanpa disk dan tanpa jam.
+export function danglingOrders(records) {
+  const lastByOrder = new Map();
+  for (const rec of Array.isArray(records) ? records : []) {
+    if (!rec || typeof rec !== 'object' || rec.order_id == null) continue;
+    lastByOrder.delete(rec.order_id);
+    lastByOrder.set(rec.order_id, rec);
+  }
+  const pending = [];
+  for (const rec of lastByOrder.values()) {
+    if (rec.state === 'executed') pending.push(rec.order_id);
+  }
+  return pending;
+}
+
+// Record `executed` satu-satunya pintu: jalur single dan batch tidak boleh
+// menyimpang. Ditulis sebelum /report supaya proses yang mati di jendela itu
+// tetap meninggalkan bekas.
+function logExecuted({ orderId, account, action, target }) {
+  appendJournal({ ts: new Date().toISOString(), order_id: orderId, account, action, target: target.target, target_type: target.type, state: 'executed' });
+}
+
+// Penutup jujur saat /report menyerah: order tetap menggantung di server, tapi
+// jurnal tidak lagi menghitungnya sebagai belum terlapor di run berikutnya.
+function logUnreported({ orderId, account, code }) {
+  const rec = { ts: new Date().toISOString(), order_id: orderId, account, state: 'unreported' };
+  if (code) rec.code = code;
+  appendJournal(rec);
+}
+
 // Peringatan startup untuk order yang dieksekusi tapi tidak pernah terlapor
 // atau dilepas, plus pemadatan bila jurnal membengkak. Semua kegagalan baca
 // diabaikan: jurnal yang hilang atau rusak tidak boleh mematikan run.
@@ -271,21 +330,7 @@ function checkJournalAtStartup() {
     if (!existsSync(JOURNAL_PATH)) return;
     const text = readFileSync(JOURNAL_PATH, 'utf8');
     if (!text.trim()) return;
-    // Hitung order yang menggantung sebelum pemadatan membuang baris lama.
-    const lastByOrder = new Map();
-    for (const rec of parseJournalRecords(text)) {
-      if (!rec || typeof rec !== 'object' || rec.order_id == null) continue;
-      const key = `${rec.account || ''}:${rec.order_id}`;
-      lastByOrder.delete(key);
-      lastByOrder.set(key, rec);
-    }
-    const pending = [];
-    const seen = new Set();
-    for (const rec of lastByOrder.values()) {
-      if (rec.state !== 'executed' || seen.has(rec.order_id)) continue;
-      seen.add(rec.order_id);
-      pending.push(rec.order_id);
-    }
+    const pending = danglingOrders(parseJournalRecords(text));
     if (pending.length) {
       log(`Jurnal: ${pending.length} order pernah dieksekusi tapi belum terlapor: ${pending.map((id) => `#${id}`).join(', ')}`);
     }
@@ -344,6 +389,18 @@ async function requestConfirmPost(api, username) {
     }
     return null;
   }
+}
+
+// Akun pemilik order, bukan akun pertama di daftar. Mode batch dulu memakai
+// `workable[0]`, akun sembarang: promosi konfirmasi bisa jatuh ke akun yang
+// tidak mengerjakan order. Pencocokan huruf besar kecil diabaikan seperti pada
+// cek akun di jalur order. Null berarti order ini tidak punya akun yang boleh
+// dipromosikan di proses ini; memanggil pemanggil dengan objek lain lebih buruk
+// daripada tidak mempromosikan apa pun. Murni: tanpa jaringan dan tanpa log.
+export function settledAccountFor(accounts, username) {
+  if (!Array.isArray(accounts) || typeof username !== 'string' || !username) return null;
+  const wanted = username.toLowerCase();
+  return accounts.find((a) => a && typeof a.username === 'string' && a.username.toLowerCase() === wanted) || null;
 }
 
 // Follow hanya untuk akun yang sudah terkonfirmasi. Like pertama adalah ujiannya.
@@ -1167,6 +1224,35 @@ function makeBrowser(chromePath) {
 
 // ---------- Alur utama ----------
 
+// Segarkan status konfirmasi sebelum setiap putaran. Like pertama adalah ujian,
+// jadi follow tidak boleh diambil sebelum server bilang confirmed. Satu akun
+// gagal disiapkan bukan alasan menghentikan run: timeout buka browser, kunci
+// profil, atau balasan bukan JSON hanya melewati akun itu pada putaran ini.
+// Sesi mati, checkpoint, dan captcha tetap menghentikan run karena mengulanginya
+// hanya menghasilkan galat yang sama. Mengembalikan akun yang dilewati supaya
+// pemanggil tidak perlu menebak.
+export async function prepareAccount({ api, browser, accounts }) {
+  const skippedAccounts = [];
+  for (const account of accounts) {
+    const before = canTakeFollow(account.confirm);
+    try {
+      const info = await settleConfirm({ api, browser, username: account.username });
+      if (info) account.confirm = info;
+    } catch (e) {
+      if (sessionAbort(e.code)) {
+        throw new Error(`Sesi Instagram butuh perhatian (${e.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
+      }
+      log(`Cek konfirmasi @${account.username} gagal: ${e.code || ''} ${String(e.message).split('\n')[0]}. Akun dilewati putaran ini.`);
+      skippedAccounts.push(account.username);
+      continue;
+    }
+    if (!before && canTakeFollow(account.confirm)) {
+      log(`@${account.username} terkonfirmasi. Follow sekarang terbuka.`);
+    }
+  }
+  return { skipped: skippedAccounts };
+}
+
 async function main() {
   const key = loadKey();
   if (!key) {
@@ -1289,30 +1375,18 @@ async function main() {
     // Setelah like dilaporkan, server memeriksa like itu sebelum akun boleh
     // menerima follow. Tunggu keputusan supaya putaran berikutnya tidak salah.
     async function noteLikeSettled(account, service) {
-      if (!account || service.action !== 'like' || canTakeFollow(account.confirm)) return;
+      // Lookup pemilik order gagal: satu baris log, tanpa promosi akun lain.
+      if (!account) {
+        log('Akun pemilik order tidak ada di daftar akun aktif. Promosi konfirmasi dilewati.');
+        return;
+      }
+      if (service.action !== 'like' || canTakeFollow(account.confirm)) return;
       const info = await waitConfirmSettled(api, account.username);
       if (!info) return;
       account.confirm = info;
       if (info.state === 'confirmed') log(`@${account.username} terkonfirmasi: like pertama terlihat server. Follow sekarang terbuka.`);
       else if (info.state === 'failed') log(`@${account.username} belum terkonfirmasi: like tidak terlihat. Ambil ujian berikutnya nanti.`);
       else log(`@${account.username} masih ${info.state} setelah menunggu. Cek lagi nanti.`);
-    }
-
-    // Segarkan status konfirmasi sebelum setiap putaran. Like pertama adalah
-    // ujian, jadi follow tidak boleh diambil sebelum server bilang confirmed.
-    async function prepareAccount() {
-      for (const account of workable) {
-        const before = canTakeFollow(account.confirm);
-        try {
-          const info = await settleConfirm({ api, browser, username: account.username });
-          if (info) account.confirm = info;
-        } catch (e) {
-          log(`Cek konfirmasi @${account.username} gagal: ${e.code || ''} ${e.message}`);
-        }
-        if (!before && canTakeFollow(account.confirm)) {
-          log(`@${account.username} terkonfirmasi. Follow sekarang terbuka.`);
-        }
-      }
     }
 
 
@@ -1388,6 +1462,15 @@ async function main() {
           // Target dibaca sebelum cek akun: order yang dilepas karena akunnya
           // tidak cocok tetap harus menyebut profil/post penyebabnya di jurnal.
           const target = parseTarget(order.url);
+          // Baris batch tanpa `account` (atau berisi angka/objek) dulu melempar
+          // TypeError di luar try dan mematikan seluruh pass. Satu baris rusak
+          // cukup dilepas, sama seperti baris lain yang tidak bisa dikerjakan.
+          if (typeof order.account !== 'string' || !order.account) {
+            log(`Order #${order.order_id}: akun tidak dikenali (${JSON.stringify(order.account)}). Lepas.`);
+            await ignoreOrder(order.order_id, order.account, 'akun tidak dikenali', target);
+            skipped++;
+            continue;
+          }
           // Hanya kerjakan order untuk akun yang benar-benar login di browser ini.
           if (order.account.toLowerCase() !== sessionUser.toLowerCase()) {
             log(`Order #${order.order_id} untuk @${order.account}, bukan @${sessionUser}. Lepas.`);
@@ -1422,7 +1505,7 @@ async function main() {
           await browser.close();
 
           if (!result.ok) {
-            if (['session_expired', 'checkpoint', 'captcha'].includes(result.code)) {
+            if (sessionAbort(result.code)) {
               log(`Sesi Instagram butuh perhatian (${result.code}). Order #${order.order_id} dibiarkan, run dihentikan supaya tidak melepas order lain.`);
               throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
             }
@@ -1437,7 +1520,7 @@ async function main() {
 
           // Catat dulu sebelum jeda dan /report: bila proses mati di jendela
           // ini, jurnal tetap menyimpan order yang sudah dieksekusi.
-          appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, action: service.action, target: target.target, target_type: target.type, state: 'executed' });
+          logExecuted({ orderId: order.order_id, account: order.account, action: service.action, target });
           await sleep(3000);
           try {
             const rep = await api('/report', { method: 'POST', body: JSON.stringify({ reports: [{ order_id: order.order_id, account: order.account }] }) });
@@ -1446,7 +1529,7 @@ async function main() {
             log(`Order #${order.order_id} dilaporkan (${result.note}), status ${rr.status}.`);
             appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, state: 'reported', status: rr.status });
             done++;
-            await noteLikeSettled(workable[0], service);
+            await noteLikeSettled(settledAccountFor(workable, order.account), service);
           } catch (e) {
             log(`Lapor gagal: ${e.code || ''} ${e.message}. Order #${order.order_id} dipegang.`);
             // Sama seperti mode single: order yang sudah dikerjakan jangan
@@ -1469,9 +1552,10 @@ async function main() {
                   appendJournal({ ts: new Date().toISOString(), order_id: order.order_id, account: order.account, state: 'reported', status: rr.status });
                   done++;
                   reported = true;
-                  await noteLikeSettled(workable[0], service);
+                  await noteLikeSettled(settledAccountFor(workable, order.account), service);
                 } catch (e2) {
                   log(`Percobaan ulang #${attempt} gagal: ${e2.code || ''} ${e2.message}`);
+                  lastError = e2.code || String(e2.message).split('\n')[0];
                   if (['order_closed', 'order_not_taken', 'order_not_found'].includes(e2.code)) {
                     dead = true;
                     skipped++;
@@ -1480,6 +1564,7 @@ async function main() {
               }
               if (!reported && !dead) {
                 log(`Order #${order.order_id} belum terlapor setelah 3 percobaan. Biarkan dipegang; cek dashboard.`);
+                logUnreported({ orderId: order.order_id, account: order.account, code: lastError });
               }
             }
           }
@@ -1623,7 +1708,7 @@ async function main() {
             await browser.close();
 
             if (!result.ok) {
-              if (['session_expired', 'checkpoint', 'captcha'].includes(result.code)) {
+              if (sessionAbort(result.code)) {
                 log(`Sesi Instagram butuh perhatian (${result.code}). Order #${order.id} dibiarkan, run dihentikan supaya tidak melepas order lain.`);
                 throw new Error(`Sesi Instagram butuh perhatian (${result.code}). Jalankan: node runner.mjs --login dengan PRSOCIAL_PROFILE yang sama`);
               }
@@ -1638,7 +1723,7 @@ async function main() {
 
             // Catat dulu sebelum jeda dan /report: bila proses mati di jendela
             // ini, jurnal tetap menyimpan order yang sudah dieksekusi.
-            appendJournal({ ts: new Date().toISOString(), order_id: order.id, account: account.username, action: service.action, target: target.target, target_type: target.type, state: 'executed' });
+            logExecuted({ orderId: order.id, account: account.username, action: service.action, target });
             await sleep(3000);
             try {
               // /report membalas HTTP 200 walau ditolak: status ada di results[0].ok.
@@ -1660,6 +1745,7 @@ async function main() {
               } else {
                 // Transien (busy/flood/report_rejected/not_json): coba lapor lagi sebelum lanjut.
                 let reported = false;
+                let lastError = null;
                 for (let attempt = 1; attempt <= 3 && !reported; attempt++) {
                   const backoff = Math.min(15000 * attempt, 45000);
                   log(`Coba lapor ulang #${attempt}/3 untuk order #${order.id} dalam ${Math.round(backoff / 1000)} dtk.`);
@@ -1675,10 +1761,12 @@ async function main() {
                     await noteLikeSettled(account, service);
                   } catch (e2) {
                     log(`Percobaan ulang #${attempt} gagal: ${e2.code || ''} ${e2.message}`);
+                    lastError = e2.code || String(e2.message).split('\n')[0];
                   }
                 }
                 if (!reported) {
                   log(`Order #${order.id} belum terlapor setelah 3 percobaan. Biarkan dipegang; cek dashboard.`);
+                  logUnreported({ orderId: order.id, account: account.username, code: lastError });
                 }
               }
             }
@@ -1696,7 +1784,7 @@ async function main() {
     const useBatch = process.env.PRSOCIAL_MODE === 'batch';
 
     if (!WATCH) {
-      await prepareAccount();
+      await prepareAccount({ api, browser, accounts: workable });
       await (useBatch ? runBatchPass() : runPass());
     } else {
       // Penghitung, bukan batas atas loop: WATCH_CYCLES bisa Infinity dan
@@ -1705,7 +1793,7 @@ async function main() {
       for (let cycle = 1; cycleLimit === 'tanpa batas' || cycle <= cycleLimit; cycle++) {
         const before = done;
         try {
-          await prepareAccount();
+          await prepareAccount({ api, browser, accounts: workable });
           await (useBatch ? runBatchPass() : runPass());
         } catch (e) {
           // Satu putaran gagal bukan alasan menghentikan runner: penyebab
@@ -1725,13 +1813,14 @@ async function main() {
         const now = Date.now();
         let longest = 0;
         for (const until of cooldownUntil.values()) longest = Math.max(longest, until - now);
-        const base = Number(process.env.PRSOCIAL_WATCH_DELAY || 90) * 1000;
+        const base = envNumber('PRSOCIAL_WATCH_DELAY', 90) * 1000;
         const waitMs = Math.max(base, Math.min(longest, BACKOFF_MAX_MS));
         log(`Putaran ${cycle} selesai. Menunggu ${Math.round(waitMs / 1000)} dtk (backoff terpanjang) lalu coba lagi (maks ${cycleLimit} putaran).`);
         await sleep(waitMs);
       }
     }
 
+    if (process.env.PRSOCIAL_MAX_ORDERS) log(`Batas order: ${MAX_ORDERS}`);
     log(`Selesai. Dilaporkan: ${done}. Dilewati: ${skipped}.`);
     // Penanda hasil supaya bisa diperiksa otomatis tanpa membaca seluruh log.
     if (done > 0) {

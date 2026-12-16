@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -411,6 +411,26 @@ test('backoff tumbuh eksponensial dan berhenti di batas', async () => {
   assert.equal(nextBackoff(0, 90000, 600000), 90000); // dijepit ke 1
 });
 
+// Promosi konfirmasi harus jatuh ke akun pemilik order, bukan akun pertama.
+test('settledAccountFor menemukan akun pemilik order tanpa peduli huruf besar kecil', () => {
+  const aku = { username: 'Aku', confirm: { state: 'checking' } };
+  const lain = { username: 'lain' };
+  assert.equal(settledAccountFor([lain, aku], 'aku'), aku);
+  assert.equal(settledAccountFor([aku], 'AKU'), aku);
+});
+
+test('settledAccountFor mengembalikan null untuk username yang tidak ada', () => {
+  assert.equal(settledAccountFor([{ username: 'Aku' }], 'lain'), null);
+  // Baris batch tanpa account atau berisi nilai aneh tidak boleh mencocokkan apa pun.
+  assert.equal(settledAccountFor([{ username: 'Aku' }], undefined), null);
+  assert.equal(settledAccountFor([{ username: 'Aku' }], 42), null);
+});
+
+test('settledAccountFor mengembalikan null untuk daftar akun kosong', () => {
+  assert.equal(settledAccountFor([], 'aku'), null);
+  assert.equal(settledAccountFor(null, 'aku'), null);
+});
+
 test('putaran watch: 0 tanpa batas, nilai aneh kembali ke 20', () => {
   assert.equal(parseWatchCycles(0), Infinity);
   assert.equal(parseWatchCycles('0'), Infinity);
@@ -420,6 +440,65 @@ test('putaran watch: 0 tanpa batas, nilai aneh kembali ke 20', () => {
   assert.equal(parseWatchCycles(undefined), 20);
   assert.equal(parseWatchCycles('abc'), 20);
   assert.equal(parseWatchCycles(-3), 20);
+});
+
+// Order menggantung: satu executed yang diulang tiga kali tetap dilaporkan
+// sekali. Kuncinya order_id, jadi duplikat tidak menambah hitungan.
+test('executed yang berulang tetap menggantung sekali', () => {
+  const rek = [
+    { order_id: 1, account: 'a', state: 'executed' },
+    { order_id: 1, account: 'a', state: 'executed' },
+    { order_id: 1, account: 'a', state: 'executed' },
+  ];
+  assert.deepEqual(danglingOrders(rek), [1]);
+});
+
+test('executed yang ditutup reported, unreported, atau released tidak menggantung', () => {
+  const buka = { order_id: 1, account: 'a', state: 'executed' };
+  assert.deepEqual(danglingOrders([buka, { order_id: 1, account: 'a', state: 'reported', status: 'done' }]), []);
+  assert.deepEqual(danglingOrders([buka, { order_id: 1, account: 'a', state: 'unreported', code: 'flood' }]), []);
+  assert.deepEqual(danglingOrders([buka, { order_id: 1, account: 'a', state: 'released', reason: 'url tidak dikenali' }]), []);
+});
+
+test('executed order 1 dan reported order 2 hanya menyisakan order 1', () => {
+  assert.deepEqual(danglingOrders([
+    { order_id: 1, account: 'a', state: 'executed' },
+    { order_id: 2, account: 'b', state: 'reported', status: 'done' },
+  ]), [1]);
+});
+
+test('jurnal kosong atau rusak tidak menghasilkan order menggantung', () => {
+  assert.deepEqual(danglingOrders([]), []);
+  assert.deepEqual(danglingOrders(null), []);
+  // Record tanpa order_id atau tanpa state dilewati, bukan dihitung menggantung.
+  assert.deepEqual(danglingOrders([null, { state: 'executed' }, { order_id: 3 }]), []);
+});
+
+// Hanya tiga kode sesi yang menghentikan run; kode lain melewati akun itu saja.
+test('penghenti run hanya sesi, checkpoint, dan captcha', () => {
+  for (const code of ['session_expired', 'checkpoint', 'captcha']) assert.equal(sessionAbort(code), true, code);
+  for (const code of ['not_json', 'profile_private', 'rate_limited', undefined, '']) assert.equal(sessionAbort(code), false, String(code));
+});
+
+// ---------- Angka env ----------
+
+// Kriteria yang sama untuk keempat variabel: tidak ada nilai yang diterima
+// membuat sleep(NaN), batas order tanpa batas, atau jeda negatif.
+test('angka env rusak, nol, atau negatif kembali ke default dan tercatat ditolak', () => {
+  for (const raw of ['abc', '', '0', '-3', 'Infinity', 'NaN', undefined]) {
+    assert.deepEqual(parseEnvNumber(raw, 25, { integer: true }), { value: 25, rejected: true }, String(raw));
+  }
+  // Nilai yang diterima dibulatkan ke bawah, jadi 4.7 berarti 4 order.
+  assert.deepEqual(parseEnvNumber('4.7', 25, { integer: true }), { value: 4, rejected: false });
+});
+
+test('pengali dan jeda watch memakai aturan yang sama tanpa pembulatan', () => {
+  for (const fallback of [2, 8000, 90]) {
+    for (const raw of ['abc', '', '0', '-3', 'Infinity', 'NaN', undefined]) {
+      assert.deepEqual(parseEnvNumber(raw, fallback), { value: fallback, rejected: true }, `${String(raw)}/${fallback}`);
+    }
+    assert.deepEqual(parseEnvNumber('4.7', fallback), { value: 4.7, rejected: false }, String(fallback));
+  }
 });
 
 test('nama berkas log run memakai waktu lokal berformat padat', () => {
@@ -438,6 +517,55 @@ test('rotasi log hanya menghapus run lama sesuai urutan nama', () => {
   assert.deepEqual(oldLogsToDelete(['run-20260101-000000.log'], 30), []);
   assert.deepEqual(oldLogsToDelete([], 30), []);
   assert.deepEqual(oldLogsToDelete(['notes.txt', 'run-x.log'], 0), []);
+});
+
+// prepareAccount diekspor dan dipanggil dengan api/browser palsu serta
+// settleConfirm yang diganti lewat `rows`: satu-satunya kegagalan yang
+// dihasilkan berasal dari baris akun itu sendiri, jadi tidak ada browser,
+// jaringan, atau disk. `readConfirm` hanya membaca isi `rows`.
+function prepareFixture(rows) {
+  const calls = [];
+  const api = async (path) => {
+    calls.push(path);
+    const username = decodeURIComponent(String(path).split('usernames=')[1] || '');
+    const row = rows[username];
+    if (row instanceof Error) throw row;
+    return { accounts: row ? [row] : [] };
+  };
+  const browser = { open: async () => { throw new Error('browser palsu tidak dipakai'); }, close: async () => {} };
+  const accounts = [
+    { username: 'akun-a', confirm: { state: 'waiting' } },
+    { username: 'akun-b', confirm: { state: 'waiting' } },
+  ];
+  return { api, browser, accounts, calls };
+}
+
+test('prepareAccount melewati akun yang gagal tanpa melempar', async () => {
+  const f = prepareFixture({
+    'akun-a': new Error('launch browser timeout 60 dtk'),
+    'akun-b': { username: 'akun-b', state: 'confirmed', until: null },
+  });
+  const result = await prepareAccount({ api: f.api, browser: f.browser, accounts: f.accounts });
+  // Akun yang gagal ditandai dilewati, akun berikutnya tetap diproses.
+  assert.deepEqual(result.skipped, ['akun-a']);
+  assert.equal(f.accounts[0].confirm.state, 'waiting');
+  assert.equal(f.accounts[1].confirm.state, 'confirmed');
+});
+
+test('prepareAccount tetap melempar untuk sesi yang mati', async () => {
+  const f = prepareFixture({ 'akun-a': Object.assign(new Error('sesi mati'), { code: 'session_expired' }) });
+  await assert.rejects(
+    prepareAccount({ api: f.api, browser: f.browser, accounts: f.accounts }),
+    /Sesi Instagram butuh perhatian \(session_expired\)/,
+  );
+});
+
+test('prepareAccount melewati akun yang dashboardnya membalas bukan JSON', async () => {
+  // not_json datang dari makeApi saat dashboard membalas HTML, bukan dari sesi.
+  const notJson = Object.assign(new Error('Dashboard membalas bukan JSON (HTTP 502)'), { code: 'not_json' });
+  const f = prepareFixture({ 'akun-a': notJson, 'akun-b': notJson });
+  const result = await prepareAccount({ api: f.api, browser: f.browser, accounts: f.accounts });
+  assert.deepEqual(result.skipped, ['akun-a', 'akun-b']);
 });
 
 // ---------- Jendela konfirmasi ----------
