@@ -300,15 +300,20 @@ function checkJournalAtStartup() {
 
 // ---------- Konfirmasi Instagram ----------
 
+// `failed` berarti langkah konfirmasi belum selesai, bukan akun yang belum
+// pernah bekerja: akun bisa `failed` walau sudah menyelesaikan task (terukur
+// pada `realmaceng`, `tasks_completed: 4` dengan `last_task_at` terisi).
+
 // Status konfirmasi satu akun. Server membalas accounts[]; ambil yang cocok.
 async function readConfirm(api, username) {
   const d = await api(`/accounts/confirm?usernames=${encodeURIComponent(username)}`);
   return (d.accounts || []).find((a) => a.username.toLowerCase() === username.toLowerCase()) || null;
 }
 
-// Jendela like pada post konfirmasi. Server TIDAK membuang state `waiting`
-// setelah `until` lewat (terukur: tujuh akun masih `waiting` menit-menit setelah
-// batasnya), jadi keputusan "masih boleh like" harus dibuat di runner. Murni:
+// Jendela like pada post konfirmasi. Urutan terukur 2026-12-15/16: beberapa
+// menit setelah `until` lewat akun masih `waiting`, jadi keputusan "masih boleh
+// like" harus dibuat di runner; kemudian server sendiri memindahkan akun itu ke
+// `failed` (`how: "like_task"`, `post_url` dan `until` dikosongkan). Murni:
 // jam hanya dibaca dari `now`, tidak ada Date.now di dalam.
 //   valid   : state bukan waiting, atau `until` terurai dan masih di depan.
 //   expired : `until` terurai tapi sudah lewat, atau tidak terurai. Tanggal
