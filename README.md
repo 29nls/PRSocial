@@ -157,6 +157,15 @@ Login Instagram sekali (jendela browser terbuka, login, lalu tutup jendela):
 npm run runner -- --login
 ```
 
+Login otomatis memakai kredensial di `.env`: `IG_USERNAMES` berisi daftar username dipisah koma dan `IG_PASSWORD` satu password. Tiap akun memakai profil `~/.prsocial-ig-<username>`. Tanpa argumen, semua akun di `IG_USERNAMES` diproses satu per satu dengan jeda `IG_LOGIN_PAUSE_MS` (default 120000 ms); dengan argumen, hanya username itu yang diproses:
+
+```bash
+npm run runner -- --auto-login
+npm run runner -- --auto-login hujansegerareda2
+```
+
+Setiap akun login sekali per run dan tidak dicoba ulang bila gagal. Bila muncul captcha, runner mencoba menyelesaikannya otomatis lewat NopeCHA Recognition API (gratis tanpa key, 100 pengenalan per 24 jam per IP; `NOPECHA_API_KEY` opsional di `.env` untuk Token API/paket berbayar) lebih dulu; `IG_CAPTCHA_SOLVER=0` menonaktifkan solver. Klasifikasi grid reCAPTCHA v2 memakai akun IP gratis; bila IP ditolak (403) atau limit tercapai (429), runner jatuh ke mode manual. Bila solver gagal atau muncul checkpoint, jendela browser dibiarkan terbuka; selesaikan verifikasi di jendela itu, runner menunggu sampai `IG_LOGIN_CAPTCHA_WAIT_MS` (default 120000 ms). Bila batas waktu habis, akun itu dilewati dan perlu login manual dengan `--login`. `--auto-login` tidak mengambil order dan tidak memakai `PRSOCIAL_PROFILE`.
+
 Uji tanpa menyentuh Instagram dan tanpa mengambil order:
 
 ```bash

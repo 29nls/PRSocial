@@ -25,6 +25,12 @@ const JOURNAL_PATH = process.env.PRSOCIAL_JOURNAL || join(homedir(), '.prsocial-
 const LOGIN_FLAG = process.argv.includes('--login');
 const DRY_RUN = process.argv.includes('--dry-run');
 const WATCH = process.argv.includes('--watch');
+// Login otomatis memakai profil per akun dan kredensial IG_* dari .env, jadi
+// tidak memakai PRSOCIAL_PROFILE dan tidak mengambil order.
+const AUTO_LOGIN_INDEX = process.argv.indexOf('--auto-login');
+const AUTO_LOGIN = AUTO_LOGIN_INDEX !== -1;
+const AUTO_LOGIN_ARG = AUTO_LOGIN ? process.argv[AUTO_LOGIN_INDEX + 1] : null;
+const AUTO_LOGIN_USER = AUTO_LOGIN_ARG && !AUTO_LOGIN_ARG.startsWith('--') ? AUTO_LOGIN_ARG : null;
 const MAX_ORDERS = envNumber('PRSOCIAL_MAX_ORDERS', 25, { integer: true });
 // Catatan per run: terminal bisa ditutup, tapi jejak run tetap perlu dibaca
 // sesudahnya. Semua baris log() ikut ditulis ke berkas di direktori ini.
@@ -37,15 +43,29 @@ const JITTER_MS = envNumber('PRSOCIAL_JITTER_MS', 8000);
 // Run otomatis default headless: lebih stabil di X11 tanpa GPU. --login tetap headed.
 const HEADLESS = process.env.PRSOCIAL_HEADLESS !== '0';
 
+// Playwright menyimpan Chromium di bawah chromium-<revisi> dengan dua tata
+// letak yang pernah dipakai: chrome-linux64/chrome dan chrome-linux/chrome.
+// Direktori chromium_headless_shell-* sengaja diabaikan; urutan revisi
+// numerik menurun supaya versi terbaru dipilih lebih dulu.
+export function pickChromeBinary(root, dirNames, exists) {
+  const revision = (d) => Number(String(d).slice('chromium-'.length)) || 0;
+  const dirs = (dirNames || [])
+    .filter((d) => typeof d === 'string' && d.startsWith('chromium-'))
+    .sort((a, b) => revision(b) - revision(a) || b.localeCompare(a));
+  for (const dir of dirs) {
+    for (const layout of ['chrome-linux64', 'chrome-linux']) {
+      const candidate = join(root, dir, layout, 'chrome');
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
   const root = join(homedir(), '.cache', 'ms-playwright');
   if (!existsSync(root)) return null;
-  for (const dir of readdirSync(root).sort().reverse()) {
-    const candidate = join(root, dir, 'chrome-linux64', 'chrome');
-    if (dir.startsWith('chromium-') && existsSync(candidate)) return candidate;
-  }
-  return null;
+  return pickChromeBinary(root, readdirSync(root), existsSync);
 }
 
 function loadKey() {
@@ -173,9 +193,9 @@ class ApiError extends Error {
 
 // Panggilan ke dashboard Worker, bukan langsung api.pr.social: upstream memblokir
 // klien non-browser (Cloudflare error 1010). Cookie sesi login disimpan di apiCtx.
-function clearStaleProfileLock() {
+function clearStaleProfileLock(dir = PROFILE_DIR) {
   try {
-    const lockPath = join(PROFILE_DIR, 'SingletonLock');
+    const lockPath = join(dir, 'SingletonLock');
     if (!existsSync(lockPath)) return;
     // Chromium menulis SingletonLock sebagai symlink "hostname-pid", bukan file teks.
     // readFileSync mengikuti symlink dan gagal, jadi baca target symlink-nya.
@@ -191,7 +211,7 @@ function clearStaleProfileLock() {
     }
     if (stale) {
       for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
-        try { rmSync(join(PROFILE_DIR, name), { force: true }); } catch { /* abaikan */ }
+        try { rmSync(join(dir, name), { force: true }); } catch { /* abaikan */ }
       }
     }
   } catch { /* abaikan */ }
@@ -572,13 +592,20 @@ async function loggedInUsername(page) {
   });
 }
 
-async function ensureLoggedIn(page) {
-  await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await sleep(2500);
+// Pemeriksa DOM sesi yang sama dipakai ensureLoggedIn dan polling login
+// otomatis. Tanpa navigasi supaya halaman verifikasi yang sedang diisi manusia
+// tidak ditimpa.
+async function sessionUiPresent(page) {
   return page.evaluate(() => {
     if (location.pathname.startsWith('/accounts/login')) return false;
     return !!document.querySelector('svg[aria-label="Home"], a[href="/explore/"], [aria-label="Profile"]');
   });
+}
+
+async function ensureLoggedIn(page) {
+  await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await sleep(2500);
+  return sessionUiPresent(page);
 }
 
 // Field form login yang dipakai Instagram. Markup produksi hari ini memakai
@@ -1222,6 +1249,649 @@ function makeBrowser(chromePath) {
   return { open, close, get context() { return ctx; } };
 }
 
+// ---------- Login otomatis ----------
+
+// Kredensial IG dari teks .env. Murni supaya bisa dites tanpa disk dan tanpa
+// environment. Null bila salah satu bagian tidak ada atau kosong: lebih baik
+// gagal jelas daripada mencoba login dengan password kosong.
+export function parseIgCredentials(envText) {
+  const text = String(envText || '');
+  const usersMatch = text.match(/^IG_USERNAMES=(.*)$/m);
+  const passMatch = text.match(/^IG_PASSWORD=(.*)$/m);
+  const usernames = [...new Set(
+    (usersMatch ? usersMatch[1] : '').split(',').map((s) => s.trim()).filter(Boolean),
+  )];
+  const password = passMatch ? passMatch[1].trim() : '';
+  if (!usernames.length || !password) return null;
+  return { usernames, password };
+}
+
+// Baca kredensial IG dari .env di cwd, lalu jatuh ke process.env. Password
+// tidak pernah dicetak atau dimasukkan ke pesan galat.
+function loadIgCredentials() {
+  const envPath = join(process.cwd(), '.env');
+  if (existsSync(envPath)) {
+    const fromFile = parseIgCredentials(readFileSync(envPath, 'utf8'));
+    if (fromFile) return fromFile;
+  }
+  return parseIgCredentials(
+    `IG_USERNAMES=${process.env.IG_USERNAMES || ''}\nIG_PASSWORD=${process.env.IG_PASSWORD || ''}`,
+  );
+}
+
+// Hasil percobaan login dari bukti halaman. Murni supaya bisa dites tanpa
+// browser. Urutan penting: captcha dan challenge adalah verifikasi yang tidak
+// boleh diulang otomatis, jadi diperiksa sebelum teks kredensial.
+export function loginOutcome(evidence) {
+  const { url = '', bodyText = '', loggedIn = false } = evidence || {};
+  const u = String(url || '');
+  const body = String(bodyText || '').toLowerCase().replace(/\u2019/g, "'");
+  if (u.includes('/auth_platform/recaptcha') || /captcha|recaptcha|hcaptcha/.test(body)) return 'captcha';
+  if (u.includes('/challenge') || /suspicious|unusual activity|verify your identity|confirm it's you/.test(body)) return 'challenge';
+  if (/sorry, your password was incorrect|wrong password|couldn't find (?:an|your) account/.test(body)) return 'bad_credentials';
+  if (loggedIn && !u.includes('/accounts/login')) return 'logged_in';
+  return 'unknown';
+}
+
+// Cuplikan teks halaman untuk log hasil unknown: spasi dirapatkan dan newline
+// di-escape lewat JSON.stringify supaya satu baris log tetap utuh.
+export function sanitizeBodySnippet(bodyText, limit = 240) {
+  const clean = String(bodyText || '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  return JSON.stringify(clean);
+}
+
+// Batas tunggu hasil submit sebelum dianggap unknown. Cukup untuk halaman
+// lambat, tetapi tidak membuat proses menggantung bila Instagram diam.
+const LOGIN_SUBMIT_WAIT_MS = 30000;
+
+// "Save your login info?" dan "Turn on Notifications" muncul sesudah login
+// berhasil dan bisa menutupi pemeriksaan sesi. Klik "Not Now" bila ada.
+// [INFERENCE] teks tombol masih berbahasa Inggris.
+async function dismissInterstitials(page) {
+  try {
+    return await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll('button, [role="button"]')];
+      const target = buttons.find((b) => (b.innerText || b.textContent || '').trim().toLowerCase() === 'not now');
+      if (!target) return false;
+      target.click();
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+
+// Bukti untuk loginOutcome dari halaman saat ini. Sesi diperiksa dari DOM,
+// tanpa navigasi, supaya polling tidak menyentuh halaman verifikasi yang
+// sedang diisi manusia.
+async function readLoginEvidence(page) {
+  let url = '';
+  try { url = page.url(); } catch { /* abaikan */ }
+  let bodyText = '';
+  try {
+    bodyText = await page.evaluate(() => (document.body ? document.body.innerText || '' : '').slice(0, 4000));
+  } catch { /* abaikan */ }
+  let loggedIn = false;
+  try { loggedIn = await sessionUiPresent(page); } catch { /* abaikan */ }
+  return { url, bodyText, loggedIn };
+}
+
+async function waitLoginOutcome(page, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let lastEvidence = null;
+  while (Date.now() < deadline) {
+    await dismissInterstitials(page);
+    const evidence = await readLoginEvidence(page);
+    lastEvidence = evidence;
+    const outcome = loginOutcome(evidence);
+    if (outcome !== 'unknown') return { outcome, evidence };
+    await sleep(1500);
+  }
+  return { outcome: 'unknown', evidence: lastEvidence };
+}
+
+async function waitForLoggedIn(page, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await dismissInterstitials(page);
+    const evidence = await readLoginEvidence(page);
+    if (loginOutcome(evidence) === 'logged_in') return true;
+    await sleep(2000);
+  }
+  return false;
+}
+
+// Jangan pernah biarkan password ikut tercetak lewat pesan galat browser.
+function redactSecret(text, secret) {
+  const s = String(secret || '');
+  const raw = String(text || '');
+  return s ? raw.split(s).join('***') : raw;
+}
+
+// URL untuk log tanpa query/hash, supaya token atau parameter opaque tidak ikut tercetak.
+export function safeUrl(url) {
+  try {
+    const u = new URL(String(url || ''));
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return '';
+  }
+}
+
+// Cari tombol "Log in" yang benar-benar terlihat. Prioritas getByRole, lalu
+// div[role="button"]/button dengan teks persis; elemen tersembunyi dilewati.
+async function waitVisibleLoginButton(page, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const selectors = [
+      page.getByRole('button', { name: 'Log in', exact: true }),
+      page.locator('div[role="button"], button').filter({ hasText: /^Log in$/i }),
+    ];
+    for (const locator of selectors) {
+      let count = 0;
+      try { count = await locator.count(); } catch { count = 0; }
+      for (let i = 0; i < count; i++) {
+        const el = locator.nth(i);
+        try {
+          if (await el.isVisible()) return el;
+        } catch { /* elemen bisa terlepas saat halaman berubah */ }
+      }
+    }
+    await sleep(300);
+  }
+  return null;
+}
+
+// ---------- Solver captcha (NopeCHA Recognition API) ----------
+
+const NOPECHA_BASE = 'https://api.nopecha.com';
+const NOPECHA_RECAPTCHA_PATH = '/v1/recognition/recaptcha';
+const CAPTCHA_MAX_ROUNDS = 6;
+const CAPTCHA_TASK_TIMEOUT_MS = 90000;
+const CAPTCHA_POLL_MS = 500;
+
+// Key NopeCHA opsional dari environment atau .env; tidak pernah dicetak.
+// Tanpa key, Recognition API memakai bucket IP gratis (100 pengenalan/24 jam).
+export function parseNopechaKey(text) {
+  const match = String(text || '').match(/^NOPECHA_API_KEY=(.*)$/m);
+  return match ? match[1].trim() : '';
+}
+
+function loadNopechaKey() {
+  if (process.env.NOPECHA_API_KEY !== undefined) return process.env.NOPECHA_API_KEY.trim();
+  const envPath = join(process.cwd(), '.env');
+  if (!existsSync(envPath)) return '';
+  return parseNopechaKey(readFileSync(envPath, 'utf8'));
+}
+
+// Solver aktif secara default walau tanpa key; IG_CAPTCHA_SOLVER=0 mematikannya.
+export function captchaSolverEnabled(env = process.env) {
+  return String(env.IG_CAPTCHA_SOLVER ?? '1') !== '0';
+}
+
+// Ukuran grid sesuai nilai `grid` NopeCHA: "3x3" (9 sel) atau "4x4" (16 sel).
+export function pickCaptchaGridSize(cells) {
+  const n = Array.isArray(cells) ? cells.length : Number(cells) || 0;
+  if (n === 9) return '3x3';
+  if (n === 16) return '4x4';
+  return null;
+}
+
+// Body POST /v1/recognition/recaptcha. `imageData` adalah data URI lengkap
+// (data:image/png;base64,...) dari satu tangkapan layar grid penuh. `key`
+// opsional dan dihilangkan sama sekali untuk tier gratis bucket IP.
+export function buildRecognitionRequest({ task, grid, imageData, key }) {
+  const body = {
+    task,
+    grid,
+    image_data: Array.isArray(imageData) ? imageData : [imageData],
+  };
+  if (key) body.key = key;
+  return body;
+}
+
+// Respons GET berisi `data` berupa array boolean per sel. Kembalikan indeks
+// sel yang true; null bila bentuk respons tidak valid.
+export function parseRecognitionGrid(data, cellCount) {
+  if (!Array.isArray(data)) return null;
+  const max = Number.isInteger(cellCount) && cellCount > 0 ? cellCount : Infinity;
+  const picked = [];
+  for (let i = 0; i < data.length && i < max; i++) {
+    if (data[i] === true) picked.push(i);
+  }
+  return picked;
+}
+
+// Ringkas error API NopeCHA tanpa pernah menyertakan key.
+export function describeNopechaError(status, body, apiKey = '') {
+  const b = body && typeof body === 'object' ? body : {};
+  const code = b.error !== undefined ? ` (${b.error})` : '';
+  const msg = b.message || b.error || 'tanpa pesan';
+  let hint = '';
+  if (status === 400) hint = 'request tidak valid';
+  else if (status === 401) hint = 'API key tidak valid';
+  else if (status === 403 && Number(b.error) === 12) hint = 'free tier tidak tersedia untuk IP ini';
+  else if (status === 403) hint = 'kredit habis';
+  else if (status === 429) hint = 'rate limit';
+  else if (status >= 500) hint = 'layanan NopeCHA tidak tersedia';
+  const text = `HTTP ${status}${code}: ${msg}${hint ? ` [${hint}]` : ''}`;
+  return redactSecret(text, apiKey);
+}
+
+// Ringkasan frame untuk log saat struktur reCAPTCHA tidak dikenali. Hanya url
+// dan judul; tidak ada isi halaman atau kredensial.
+export function describeFrames(frames) {
+  return (frames || [])
+    .map((f) => `${f.name || 'frame'}(${safeUrl(f.url)})`)
+    .slice(0, 12);
+}
+
+const NOPECHA_HEADERS = { 'Content-Type': 'application/json' };
+
+async function nopechaCreateTask(requestBody, apiKey) {
+  let res;
+  try {
+    res = await fetch(`${NOPECHA_BASE}${NOPECHA_RECAPTCHA_PATH}`, {
+      method: 'POST',
+      headers: NOPECHA_HEADERS,
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (e) {
+    return { ok: false, reason: `POST gagal: ${redactSecret(String(e.message || e).split('\n')[0], apiKey)}` };
+  }
+  let body = null;
+  try { body = await res.json(); } catch { body = null; }
+  if (res.status !== 200 || !body || typeof body.data !== 'string' || !body.data) {
+    return { ok: false, reason: describeNopechaError(res.status, body, apiKey) };
+  }
+  return { ok: true, jobId: body.data };
+}
+
+async function nopechaGetResult(jobId, apiKey) {
+  let res;
+  try {
+    const query = `id=${encodeURIComponent(jobId)}${apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''}`;
+    res = await fetch(`${NOPECHA_BASE}${NOPECHA_RECAPTCHA_PATH}?${query}`, {
+      headers: NOPECHA_HEADERS,
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (e) {
+    return { state: 'error', reason: `GET gagal: ${redactSecret(String(e.message || e).split('\n')[0], apiKey)}` };
+  }
+  let body = null;
+  try { body = await res.json(); } catch { body = null; }
+  if (res.status === 409) return { state: 'pending' };
+  if (res.status === 200 && body && Array.isArray(body.data)) return { state: 'ready', data: body.data };
+  if (res.status === 200 && body && body.data == null) return { state: 'pending' };
+  return { state: 'error', reason: describeNopechaError(res.status, body, apiKey) };
+}
+
+// Submit job reCAPTCHA lalu poll sampai `data` boolean siap atau timeout.
+async function solveRecognition({ apiKey, requestBody }) {
+  const created = await nopechaCreateTask(requestBody, apiKey);
+  if (!created.ok) return { ok: false, reason: created.reason, latencyMs: 0 };
+  const started = Date.now();
+  while (Date.now() - started < CAPTCHA_TASK_TIMEOUT_MS) {
+    await sleep(CAPTCHA_POLL_MS);
+    const polled = await nopechaGetResult(created.jobId, apiKey);
+    if (polled.state === 'ready') {
+      return { ok: true, data: polled.data, jobId: created.jobId, latencyMs: Date.now() - started };
+    }
+    if (polled.state === 'error') {
+      return { ok: false, reason: polled.reason, jobId: created.jobId, latencyMs: Date.now() - started };
+    }
+  }
+  return { ok: false, reason: 'timeout menunggu hasil', jobId: created.jobId, latencyMs: Date.now() - started };
+}
+
+// Cari frame checkbox dan frame challenge reCAPTCHA. Toleran terhadap URL
+// google.com/recaptcha maupun anchor.recaptcha.google.com; frame dibedakan dari
+// isi (anchor vs #rc-imageselect + kanvas gambar), bukan hanya judul.
+async function findCaptchaFrames(page) {
+  const frames = page.frames();
+  let anchorFrame = null;
+  let challengeFrame = null;
+  for (const frame of frames) {
+    const url = frame.url() || '';
+    if (!/recaptcha|google\.com\/recaptcha/i.test(url)) continue;
+    try {
+      const hasAnchor = await frame.locator('#recaptcha-anchor').count() > 0;
+      if (hasAnchor && !anchorFrame) { anchorFrame = frame; continue; }
+      const hasChallenge = await frame.locator('#rc-imageselect, .rc-imageselect, canvas').count() > 0;
+      if (hasChallenge) { challengeFrame = frame; continue; }
+    } catch { /* frame bisa terlepas saat navigasi */ }
+  }
+  return { anchorFrame, challengeFrame, frames };
+}
+
+async function readChallengeInfo(frame) {
+  return frame.evaluate(() => {
+    const scope = document.querySelector('#rc-imageselect') || document.body;
+    const titleEl = scope.querySelector('.rc-imageselect-desc-wrapper, .rc-imageselect-desc-no-bg, .rc-imageselect-desc');
+    const question = titleEl ? (titleEl.innerText || titleEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const cells = scope.querySelectorAll('td, .rc-imageselect-tile, [role="checkbox"]');
+    return { question, cellCount: cells.length };
+  });
+}
+
+// NopeCHA menerima satu gambar grid penuh (data URI) lalu mengembalikan
+// boolean per sel. Tangkap tabel grid dari dalam frame challenge.
+async function captureGridImage(frame) {
+  for (const selector of ['#rc-imageselect table', 'table.rc-imageselect-table-44', 'table.rc-imageselect-table-33', '#rc-imageselect']) {
+    try {
+      const locator = frame.locator(selector).first();
+      if (await locator.count() === 0) continue;
+      const buf = await locator.screenshot({ type: 'png' });
+      if (buf && buf.length) return `data:image/png;base64,${buf.toString('base64')}`;
+    } catch { /* coba selector berikutnya */ }
+  }
+  return '';
+}
+
+async function clickCells(frame, indexes) {
+  for (const i of indexes) {
+    try {
+      await frame.locator('#rc-imageselect td, #rc-imageselect .rc-imageselect-tile, #rc-imageselect [role="checkbox"]').nth(i).click({ timeout: 5000 });
+      await sleep(120 + Math.random() * 180);
+    } catch { /* sel bisa bergeser setelah klik */ }
+  }
+}
+
+// Klik checkbox reCAPTCHA bila belum tercentang.
+async function ensureCaptchaCheckbox(anchorFrame) {
+  try {
+    const anchor = anchorFrame.locator('#recaptcha-anchor');
+    if (await anchor.count() === 0) return false;
+    const checked = await anchor.getAttribute('aria-checked');
+    if (checked === 'true') return true;
+    await anchor.click({ timeout: 8000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function challengeVisible(page) {
+  const { challengeFrame } = await findCaptchaFrames(page);
+  if (!challengeFrame) return false;
+  try {
+    const count = await challengeFrame.locator('#rc-imageselect, .rc-imageselect').count();
+    return count > 0;
+  } catch {
+    return false;
+  }
+}
+
+// Jalankan solver sampai maksimal CAPTCHA_MAX_ROUNDS putaran. Mengembalikan
+// hasil terstruktur tanpa melempar; pemanggil yang memutuskan jatuh ke manual.
+// Halaman auth_platform/recaptcha baru merender iframe reCAPTCHA sesudah
+// navigasi selesai; tunggu sampai frame checkbox/challenge muncul.
+async function waitForCaptchaFrames(page, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const found = await findCaptchaFrames(page);
+    if (found.anchorFrame || found.challengeFrame) return found;
+    if (Date.now() >= deadline) return found;
+    await sleep(500);
+  }
+}
+
+export async function solveInstagramCaptcha({ page, apiKey, username }) {
+  const { anchorFrame, challengeFrame, frames } = await waitForCaptchaFrames(page, 20000);
+  log(`Login @${username}: frame reCAPTCHA: anchor=${!!anchorFrame} challenge=${!!challengeFrame} [${describeFrames(frames.map((f) => ({ name: f.name(), url: f.url() })))}]`);
+  if (!anchorFrame && !challengeFrame) {
+    try {
+      const dom = await page.evaluate(() => {
+        const clean = (u) => { try { const x = new URL(u); return `${x.origin}${x.pathname}`; } catch { return ''; } };
+        const iframes = [...document.querySelectorAll('iframe')].map((el) => ({
+          name: el.title || el.id || el.name || '',
+          url: el.src ? clean(el.src) : '',
+        }));
+        const scripts = [...document.scripts].map((s) => s.src).filter((src) => /recaptcha|arkose|hcaptcha|funcaptcha/i.test(src)).map(clean);
+        const holder = document.querySelector('[id*="captcha" i], [class*="captcha" i], iframe');
+        return {
+          title: document.title || '',
+          bodyText: (document.body ? document.body.innerText || '' : '').replace(/\s+/g, ' ').slice(0, 300),
+          iframes,
+          scripts,
+          htmlSnippet: holder ? holder.outerHTML.slice(0, 500) : '',
+        };
+      });
+      log(`Login @${username}: DOM captcha: title=${JSON.stringify(dom.title)} body=${JSON.stringify(dom.bodyText)}`);
+      log(`Login @${username}: iframe di halaman captcha: [${describeFrames(dom.iframes)}]`);
+      log(`Login @${username}: script captcha: [${dom.scripts.join(', ')}]`);
+      if (dom.htmlSnippet) log(`Login @${username}: html captcha: ${dom.htmlSnippet}`);
+    } catch { /* diagnostik opsional */ }
+    log(`Login @${username}: frame reCAPTCHA tidak ditemukan.`);
+    return { ok: false, reason: 'frame captcha tidak ditemukan' };
+  }
+  // Checkbox dulu; challenge biasanya baru muncul sesudah checkbox diklik.
+  if (anchorFrame) {
+    await ensureCaptchaCheckbox(anchorFrame);
+    await sleep(1500 + Math.random() * 1000);
+  }
+  for (let round = 1; round <= CAPTCHA_MAX_ROUNDS; round++) {
+    const found = await findCaptchaFrames(page);
+    if (!found.challengeFrame) {
+      // Coba buka challenge lewat checkbox yang mungkin belum terklik.
+      if (found.anchorFrame) await ensureCaptchaCheckbox(found.anchorFrame);
+      await sleep(1500);
+      const retry = await findCaptchaFrames(page);
+      if (!retry.challengeFrame) {
+        if (await captchaTokenPresent(page)) return { ok: true, rounds: 0 };
+        log(`Login @${username}: challenge reCAPTCHA tidak muncul sesudah checkbox (putaran ${round}).`);
+        return { ok: false, reason: 'challenge tidak muncul' };
+      }
+    }
+    const frame = (await findCaptchaFrames(page)).challengeFrame;
+    const info = await readChallengeInfo(frame).catch(() => null);
+    if (!info) { await sleep(1000); continue; }
+    const cellCount = Number(info.cellCount) || 0;
+    const gridSize = pickCaptchaGridSize(cellCount);
+    if (!gridSize) {
+      log(`Login @${username}: grid reCAPTCHA tidak dikenal (${cellCount} sel).`);
+      return { ok: false, reason: `grid tidak dikenal (${cellCount} sel)` };
+    }
+    if (!info.question) {
+      log(`Login @${username}: teks pertanyaan reCAPTCHA kosong.`);
+      return { ok: false, reason: 'pertanyaan kosong' };
+    }
+    const gridImage = await captureGridImage(frame);
+    if (!gridImage) {
+      log(`Login @${username}: tangkapan grid reCAPTCHA gagal diambil.`);
+      return { ok: false, reason: 'gambar grid gagal diambil' };
+    }
+    const body = buildRecognitionRequest({ task: info.question, grid: gridSize, imageData: gridImage, key: apiKey });
+    const solved = await solveRecognition({ apiKey, requestBody: body });
+    if (!solved.ok) {
+      log(`Login @${username}: NopeCHA gagal di putaran ${round} (${((solved.latencyMs || 0) / 1000).toFixed(1)} dtk): ${redactSecret(solved.reason, apiKey)}`);
+      return { ok: false, reason: solved.reason };
+    }
+    const picks = parseRecognitionGrid(solved.data, cellCount);
+    if (picks === null) {
+      log(`Login @${username}: respons NopeCHA bukan array boolean (job ${solved.jobId}).`);
+      return { ok: false, reason: 'respons NopeCHA tidak valid' };
+    }
+    log(`Login @${username}: putaran ${round} ${gridSize} "${info.question.slice(0, 80)}" job ${solved.jobId} -> sel [${picks.join(',')}] (${(solved.latencyMs / 1000).toFixed(1)} dtk)`);
+    if (!picks.length) {
+      // Larik kosong memicu captcha memuat ulang; cukup tunggu putaran berikut.
+      await sleep(1500 + Math.random() * 1000);
+      continue;
+    }
+    await clickCells(frame, picks);
+    await sleep(400 + Math.random() * 400);
+    try {
+      const verify = frame.locator('#recaptcha-verify-button').first();
+      if (await verify.count() > 0) {
+        await verify.click({ timeout: 8000 });
+        await sleep(1200 + Math.random() * 800);
+      }
+    } catch { /* tombol verify bisa hilang saat challenge selesai */ }
+    // Challenge hilang atau token muncul berarti selesai; putaran berikutnya
+    // memeriksa ulang dan keluar bila sudah tidak ada challenge.
+    if (!(await challengeVisible(page)) || await captchaTokenPresent(page)) return { ok: true, rounds: round };
+  }
+  return { ok: false, reason: `melebihi ${CAPTCHA_MAX_ROUNDS} putaran` };
+}
+
+async function captchaTokenPresent(page) {
+  try {
+    return await page.evaluate(() => {
+      const el = document.querySelector('#g-recaptcha-response, textarea[name="g-recaptcha-response"]');
+      return !!(el && String(el.value || '').length > 20);
+    });
+  } catch { return false; }
+}
+
+async function autoLoginAccount({ chromePath, username, password, captchaWaitMs }) {
+  // Satu profil per akun: login otomatis selalu multi-akun, jadi
+  // PRSOCIAL_PROFILE tidak dipakai di sini.
+  const profileDir = join(homedir(), `.prsocial-ig-${username}`);
+  mkdirSync(profileDir, { recursive: true });
+  clearStaleProfileLock(profileDir);
+  let context = null;
+  try {
+    context = await chromium.launchPersistentContext(profileDir, {
+      executablePath: chromePath,
+      headless: false,
+      viewport: { width: 1280, height: 900 },
+      args: ['--disable-blink-features=AutomationControlled'],
+    });
+    const page = context.pages()[0] || (await context.newPage());
+
+    // (a) Profil yang sesinya masih hidup dilewati tanpa menyentuh form.
+    if (await ensureLoggedIn(page)) return { status: 'already' };
+
+    // (b) Isi form login. Jeda kecil supaya ritme pengisian tidak terlalu
+    // seragam; password hanya masuk ke input. Pakai elemen terlihat supaya
+    // input tersembunyi tidak pernah dipilih.
+    await page.goto('https://www.instagram.com/accounts/login/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForSelector('input[name="email"]:visible, input[name="username"]:visible', { timeout: 30000 });
+    await sleep(400 + Math.random() * 400);
+    const userLoc = (await page.locator('input[name="email"]:visible').count()) > 0
+      ? page.locator('input[name="email"]:visible').first()
+      : page.locator('input[name="username"]:visible').first();
+    await userLoc.click();
+    await sleep(200 + Math.random() * 300);
+    await userLoc.fill(username);
+    await sleep(300 + Math.random() * 400);
+    const passLoc = (await page.locator('input[name="pass"]:visible').count()) > 0
+      ? page.locator('input[name="pass"]:visible').first()
+      : page.locator('input[type="password"]:visible').first();
+    await passLoc.click();
+    await sleep(200 + Math.random() * 300);
+    await passLoc.fill(password);
+    await sleep(400 + Math.random() * 500);
+
+    // (c) Satu klik submit per akun per run. Percobaan ulang kredensial bisa
+    // menaikkan akun ke checkpoint, jadi tidak ada retry di mana pun. Tombol
+    // "Log in" Instagram adalah div[role="button"]; input[type="submit"] ada
+    // tapi tersembunyi (0x0), jadi tidak pernah dipakai.
+    const submit = await waitVisibleLoginButton(page, 30000);
+    if (!submit) throw new Error('Tombol Log in yang terlihat tidak ditemukan');
+    await submit.click({ timeout: 15000 });
+
+    const first = await waitLoginOutcome(page, LOGIN_SUBMIT_WAIT_MS);
+    log(`Login @${username}: setelah submit -> ${first.outcome} (${safeUrl(first.evidence && first.evidence.url)})`);
+    if (first.outcome === 'unknown') {
+      log(`Login @${username}: halaman saat unknown -> ${sanitizeBodySnippet(first.evidence && first.evidence.bodyText)}`);
+    }
+    if (first.outcome === 'logged_in') return { status: 'logged_in' };
+    if (first.outcome === 'bad_credentials') return { status: 'bad_credentials' };
+
+    // (e) Captcha atau checkpoint butuh manusia. Untuk captcha, coba solver
+    // NopeCHA lebih dulu (key opsional) selama solver tidak dinonaktifkan.
+    // Jendela tetap dibiarkan terbuka sebagai fallback manual; tidak ada
+    // percobaan kredensial ulang.
+    if (first.outcome === 'captcha' || first.outcome === 'challenge') {
+      const kind = first.outcome === 'captcha' ? 'captcha' : 'verifikasi';
+      if (first.outcome === 'captcha') {
+        const apiKey = loadNopechaKey();
+        if (captchaSolverEnabled(process.env)) {
+          log(`Login @${username}: captcha muncul. Mencoba solver NopeCHA${apiKey ? '' : ' (keyless)'}...`);
+          const solved = await solveInstagramCaptcha({ page, apiKey, username });
+          if (solved.ok) {
+            log(`Login @${username}: captcha selesai di putaran ${solved.rounds}. Menunggu login...`);
+            if (await waitForLoggedIn(page, captchaWaitMs)) return { status: 'logged_in' };
+            return { status: 'needs_manual' };
+          }
+          log(`Login @${username}: solver captcha gagal (${redactSecret(solved.reason, apiKey)}). Lanjut manual.`);
+        } else {
+          log(`Login @${username}: solver captcha nonaktif (IG_CAPTCHA_SOLVER=0). Lanjut manual.`);
+        }
+      }
+      log(`Login @${username}: ${kind} muncul. Selesaikan verifikasi di jendela browser; jendela dibiarkan terbuka sampai ${Math.round(captchaWaitMs / 1000)} dtk.`);
+      if (await waitForLoggedIn(page, captchaWaitMs)) return { status: 'logged_in' };
+      return { status: 'needs_manual' };
+    }
+
+    return { status: 'unknown' };
+  } catch (e) {
+    const detail = redactSecret(String(e.message || e).split('\n')[0], password);
+    return { status: 'error', detail: redactSecret(detail, loadNopechaKey()) };
+  } finally {
+    await context?.close().catch(() => {});
+  }
+}
+
+const AUTO_LOGIN_LABEL = {
+  already: 'dilewati (sudah login)',
+  logged_in: 'OK',
+  needs_manual: 'butuh verifikasi manual',
+  bad_credentials: 'gagal kredensial',
+  unknown: 'status tidak diketahui',
+  error: 'gagal',
+};
+
+async function runAutoLogin() {
+  const credentials = loadIgCredentials();
+  if (!credentials) {
+    console.error('IG_USERNAMES atau IG_PASSWORD tidak ditemukan di .env atau environment.');
+    return 1;
+  }
+  let targets = credentials.usernames;
+  if (AUTO_LOGIN_USER) {
+    const match = credentials.usernames.find((u) => u.toLowerCase() === AUTO_LOGIN_USER.toLowerCase());
+    if (!match) {
+      console.error(`Username @${AUTO_LOGIN_USER} tidak ada di IG_USERNAMES.`);
+      return 1;
+    }
+    targets = [match];
+  }
+  const chromePath = findChrome();
+  if (!chromePath) {
+    console.error('Chromium Playwright tidak ditemukan. Jalankan: npx playwright install chromium');
+    return 1;
+  }
+  const captchaWaitMs = envNumber('IG_LOGIN_CAPTCHA_WAIT_MS', 120000);
+  const pauseMs = envNumber('IG_LOGIN_PAUSE_MS', 120000);
+  const results = [];
+  for (let i = 0; i < targets.length; i++) {
+    const username = targets[i];
+    log(`Login otomatis @${username}...`);
+    const result = await autoLoginAccount({ chromePath, username, password: credentials.password, captchaWaitMs });
+    results.push({ username, ...result });
+    if (result.status === 'needs_manual') {
+      log(`Login @${username}: verifikasi tidak selesai dalam batas waktu. Pakai: node runner.mjs --login`);
+    }
+    // Jeda antar-akun selalu positif; jitter kecil supaya ritme tidak seragam.
+    if (i < targets.length - 1) {
+      const wait = pauseMs + Math.random() * Math.min(5000, pauseMs);
+      log(`Jeda ${Math.round(wait / 1000)} dtk sebelum akun berikutnya.`);
+      await sleep(wait);
+    }
+  }
+  let ready = 0;
+  for (const r of results) {
+    const label = r.status === 'error' && r.detail ? `gagal (${r.detail})` : (AUTO_LOGIN_LABEL[r.status] || r.status);
+    log(`Login @${r.username}: ${label}`);
+    if (r.status === 'already' || r.status === 'logged_in') ready++;
+  }
+  log(`Selesai. ${ready}/${results.length} akun siap.`);
+  return ready === results.length ? 0 : 1;
+}
+
 // ---------- Alur utama ----------
 
 // Segarkan status konfirmasi sebelum setiap putaran. Like pertama adalah ujian,
@@ -1254,6 +1924,12 @@ export async function prepareAccount({ api, browser, accounts }) {
 }
 
 async function main() {
+  // Login otomatis berdiri sendiri: tidak login ke dashboard, tidak membaca
+  // order, dan tidak membutuhkan PRSOCIAL_API_KEY.
+  if (AUTO_LOGIN) {
+    process.exitCode = await runAutoLogin();
+    return;
+  }
   const key = loadKey();
   if (!key) {
     console.error('PRSOCIAL_API_KEY tidak ditemukan. Isi .env atau set environment variable.');

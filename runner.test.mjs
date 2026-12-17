@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor, parseIgCredentials, loginOutcome, parseNopechaKey, captchaSolverEnabled, pickCaptchaGridSize, buildRecognitionRequest, parseRecognitionGrid, describeNopechaError, describeFrames, pickChromeBinary, safeUrl, sanitizeBodySnippet } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -809,4 +809,165 @@ test('kegagalan setelah klik di halaman auth_platform membawa code session_expir
   // melepas order. Sekarang code ini masuk daftar penghenti run.
   assert.equal(r.code, 'session_expired');
   assert.equal(['session_expired', 'checkpoint', 'captcha'].includes(r.code), true);
+});
+
+// ---------- Login otomatis ----------
+
+test('parseIgCredentials membaca username dan password', () => {
+  assert.deepEqual(parseIgCredentials('IG_USERNAMES=a,b\nIG_PASSWORD=rahasia'), { usernames: ['a', 'b'], password: 'rahasia' });
+  // Spasi dipangkas, entri kosong dibuang, duplikat dihapus.
+  assert.deepEqual(parseIgCredentials('IG_USERNAMES= a , b ,a, ,\nIG_PASSWORD= rahasia '), { usernames: ['a', 'b'], password: 'rahasia' });
+});
+
+test('parseIgCredentials null bila password atau username kosong', () => {
+  assert.equal(parseIgCredentials('IG_USERNAMES=a,b'), null);
+  assert.equal(parseIgCredentials('IG_PASSWORD=x'), null);
+  assert.equal(parseIgCredentials('IG_USERNAMES=\nIG_PASSWORD=x'), null);
+  assert.equal(parseIgCredentials('IG_USERNAMES=a,b\nIG_PASSWORD=   '), null);
+  assert.equal(parseIgCredentials(''), null);
+});
+
+test('loginOutcome mengenali kelima hasil', () => {
+  // URL recaptcha dengan body kosong tetap captcha: captcha dirender di iframe
+  // atau canvas sehingga teks halaman tidak memuat apa pun.
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/auth_platform/recaptcha/?apc=1', bodyText: '', loggedIn: false }), 'captcha');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/challenge/abc/', bodyText: '', loggedIn: false }), 'challenge');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/accounts/login/', bodyText: 'Sorry, your password was incorrect. Please double-check your password.', loggedIn: false }), 'bad_credentials');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/', bodyText: 'Save your login info?', loggedIn: true }), 'logged_in');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/accounts/login/', bodyText: 'Instagram', loggedIn: true }), 'unknown');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/', bodyText: '', loggedIn: false }), 'unknown');
+  assert.equal(loginOutcome({}), 'unknown');
+});
+
+test('loginOutcome mengenali teks challenge dan kredensial', () => {
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/', bodyText: 'We detected unusual activity. Verify your identity', loggedIn: false }), 'challenge');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/', bodyText: 'Confirm it\u2019s you', loggedIn: false }), 'challenge');
+  assert.equal(loginOutcome({ url: 'https://www.instagram.com/', bodyText: 'Couldn\u2019t find your account', loggedIn: false }), 'bad_credentials');
+});
+
+// ---------- Pemilihan biner Chromium ----------
+
+test('pickChromeBinary mengenali tata letak chrome-linux64 dan chrome-linux', () => {
+  const root = '/cache/ms-playwright';
+  const exists64 = (p) => p === '/cache/ms-playwright/chromium-1140/chrome-linux64/chrome';
+  assert.equal(pickChromeBinary(root, ['chromium-1140'], exists64), '/cache/ms-playwright/chromium-1140/chrome-linux64/chrome');
+  const existsLegacy = (p) => p === '/cache/ms-playwright/chromium-1140/chrome-linux/chrome';
+  assert.equal(pickChromeBinary(root, ['chromium-1140'], existsLegacy), '/cache/ms-playwright/chromium-1140/chrome-linux/chrome');
+});
+
+test('pickChromeBinary mengabaikan chromium_headless_shell dan direktori lain', () => {
+  const root = '/cache/ms-playwright';
+  const exists = () => true;
+  assert.equal(pickChromeBinary(root, ['chromium_headless_shell-1255', 'ffmpeg-1011'], exists), null);
+  assert.equal(pickChromeBinary(root, ['chromium_headless_shell-1255'], () => true), null);
+});
+
+test('pickChromeBinary mengembalikan null untuk daftar kosong atau tanpa biner', () => {
+  assert.equal(pickChromeBinary('/cache/ms-playwright', [], () => true), null);
+  assert.equal(pickChromeBinary('/cache/ms-playwright', null, () => true), null);
+  assert.equal(pickChromeBinary('/cache/ms-playwright', ['chromium-1140'], () => false), null);
+});
+
+test('pickChromeBinary memilih direktori revisi terbaru', () => {
+  const root = '/cache/ms-playwright';
+  const exists = () => true;
+  const picked = pickChromeBinary(root, ['chromium-1140', 'chromium-1200', 'chromium_headless_shell-1300'], exists);
+  assert.equal(picked, '/cache/ms-playwright/chromium-1200/chrome-linux64/chrome');
+  // Revisi numerik, bukan urutan leksikal: 1000 lebih baru dari 999.
+  const numeric = pickChromeBinary(root, ['chromium-999', 'chromium-1000'], exists);
+  assert.equal(numeric, '/cache/ms-playwright/chromium-1000/chrome-linux64/chrome');
+  // Direktori terbaru tanpa biner jatuh ke revisi berikutnya yang punya biner.
+  const onlyOld = (p) => p.includes('chromium-1140/');
+  assert.equal(pickChromeBinary(root, ['chromium-1140', 'chromium-1200'], onlyOld), '/cache/ms-playwright/chromium-1140/chrome-linux64/chrome');
+});
+
+// ---------- Solver captcha (NopeCHA) ----------
+
+test('parseNopechaKey membaca key opsional dari teks env', () => {
+  assert.equal(parseNopechaKey('PRSOCIAL_API_KEY=x\nNOPECHA_API_KEY= abc123 \nIG_PASSWORD=y'), 'abc123');
+  assert.equal(parseNopechaKey('NOPECHA_API_KEY=\n'), '');
+  assert.equal(parseNopechaKey('PRSOCIAL_API_KEY=x'), '');
+  assert.equal(parseNopechaKey(''), '');
+});
+
+test('captchaSolverEnabled aktif default tanpa key dan mati hanya bila IG_CAPTCHA_SOLVER=0', () => {
+  assert.equal(captchaSolverEnabled({}), true);
+  assert.equal(captchaSolverEnabled({ NOPECHA_API_KEY: '' }), true);
+  assert.equal(captchaSolverEnabled({ IG_CAPTCHA_SOLVER: '1' }), true);
+  assert.equal(captchaSolverEnabled({ IG_CAPTCHA_SOLVER: '0' }), false);
+});
+
+test('pickCaptchaGridSize memakai nilai grid NopeCHA 3x3 dan 4x4', () => {
+  assert.equal(pickCaptchaGridSize(Array(9).fill('x')), '3x3');
+  assert.equal(pickCaptchaGridSize(Array(16).fill('x')), '4x4');
+  assert.equal(pickCaptchaGridSize(9), '3x3');
+  assert.equal(pickCaptchaGridSize(16), '4x4');
+  assert.equal(pickCaptchaGridSize(Array(8).fill('x')), null);
+  assert.equal(pickCaptchaGridSize(Array(12).fill('x')), null);
+  assert.equal(pickCaptchaGridSize(Array(25).fill('x')), null);
+  assert.equal(pickCaptchaGridSize([]), null);
+  assert.equal(pickCaptchaGridSize(null), null);
+});
+
+test('buildRecognitionRequest memakai bentuk schema NopeCHA', () => {
+  const data = 'data:image/png;base64,AAAA';
+  const body = buildRecognitionRequest({ task: 'Select all squares with vehicles.', grid: '4x4', imageData: data });
+  assert.deepEqual(body, { task: 'Select all squares with vehicles.', grid: '4x4', image_data: [data] });
+  assert.equal('key' in body, false);
+  const multi = buildRecognitionRequest({ task: 't', grid: '3x3', imageData: ['a', 'b'] });
+  assert.deepEqual(multi.image_data, ['a', 'b']);
+  const withKey = buildRecognitionRequest({ task: 't', grid: '3x3', imageData: data, key: 'k' });
+  assert.equal(withKey.key, 'k');
+});
+
+test('parseRecognitionGrid memilih indeks true dari array boolean', () => {
+  const data = [false, false, false, false, false, true, true, false, false, false, true, false, false, false, false, false];
+  assert.deepEqual(parseRecognitionGrid(data, 16), [5, 6, 10]);
+  assert.deepEqual(parseRecognitionGrid([true, false, true, false, false, false, false, false, false], 9), [0, 2]);
+  assert.deepEqual(parseRecognitionGrid(Array(9).fill(false), 9), []);
+  // Indeks di luar jumlah sel dibuang; nilai bukan boolean true diabaikan.
+  assert.deepEqual(parseRecognitionGrid([true, 1, 'true', false], 2), [0]);
+  assert.equal(parseRecognitionGrid(null, 9), null);
+  assert.equal(parseRecognitionGrid({ data: [] }, 9), null);
+  assert.equal(parseRecognitionGrid(undefined, 9), null);
+});
+
+test('describeNopechaError merangkum status, kode, dan hint tanpa membocorkan key', () => {
+  const body403 = { error: 12, message: 'IP address is ineligible to use the Free plan.' };
+  const text403 = describeNopechaError(403, body403, 'rahasia123');
+  assert.ok(text403.includes('HTTP 403'));
+  assert.ok(text403.includes('(12)'));
+  assert.ok(text403.toLowerCase().includes('free tier tidak tersedia untuk ip ini'));
+  assert.equal(text403.includes('rahasia123'), false);
+  assert.ok(describeNopechaError(429, { error: 11, message: 'Rate limited' }).includes('rate limit'));
+  assert.ok(describeNopechaError(400, { error: 10, message: 'Invalid request' }).includes('request tidak valid'));
+  assert.ok(describeNopechaError(503, { error: 9, message: 'Service temporarily unavailable' }).includes('layanan NopeCHA tidak tersedia'));
+  assert.ok(describeNopechaError(403, { error: 16, message: 'Out of credit' }).includes('kredit habis'));
+  assert.ok(describeNopechaError(401, {}).includes('API key tidak valid'));
+  // Key yang muncul di pesan error ikut disamarkan.
+  assert.equal(describeNopechaError(400, { message: 'key rahasia123 salah' }, 'rahasia123').includes('rahasia123'), false);
+});
+
+test('safeUrl dan cuplikan body login aman untuk log', () => {
+  assert.equal(safeUrl('https://www.instagram.com/auth_platform/recaptcha/?apc=rahasia#x'), 'https://www.instagram.com/auth_platform/recaptcha/');
+  assert.equal(safeUrl('bukan url'), '');
+  assert.equal(safeUrl(null), '');
+  // Cuplikan merapatkan spasi, meng-escape newline, dipotong 240 karakter,
+  // dan tetap berupa string JSON walau body kosong atau evidence null.
+  assert.equal(sanitizeBodySnippet('  Login\n\tInstagram  '), '"Login Instagram"');
+  assert.equal(sanitizeBodySnippet('a'.repeat(300)), `"${'a'.repeat(240)}"`);
+  assert.equal(sanitizeBodySnippet(''), '""');
+  assert.equal(sanitizeBodySnippet(null), '""');
+});
+
+test('describeFrames hanya memuat nama dan url frame', () => {
+  const lines = describeFrames([
+    { name: '', url: 'https://www.google.com/recaptcha/api2/anchor?k=1' },
+    { name: 'a-xyz', url: 'https://www.google.com/recaptcha/api2/bframe?k=1' },
+  ]);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].includes('recaptcha/api2/anchor'));
+  assert.equal(lines[0].includes('k=1'), false);
+  assert.ok(lines[1].startsWith('a-xyz('));
+  assert.deepEqual(describeFrames(null), []);
 });
