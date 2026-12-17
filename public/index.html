@@ -544,7 +544,8 @@ function toast(msg, kind) {
 // event load, jadi balasan 401 bisa tiba lebih dulu daripada fungsi ini.
 var LOGIN_GUARD_KEY = 'prsocial.loginRedirect';
 function loginRedirectScheduled() {
-  return loginRedirectPending || sessionStorage.getItem(LOGIN_GUARD_KEY) === '1';
+  if (loginRedirectPending) return true;
+  try { return sessionStorage.getItem(LOGIN_GUARD_KEY) === '1'; } catch (e) { return false; }
 }
 var loginRedirectPending = false;
 function redirectToLogin() {
@@ -678,7 +679,9 @@ async function loadHealth() {
   const dot = document.getElementById('healthDot');
   const txt = document.getElementById('healthText');
   try {
-    const res = await fetch(BASE + '/health', { signal: AbortSignal.timeout(10000) });
+    const timeout = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
+      ? AbortSignal.timeout(10000) : undefined;
+    const res = await fetch(BASE + '/health', timeout ? { signal: timeout } : {});
     if (!isCurrentLoad('health', token)) return;
     if (res.status === 401) { redirectToLogin(); return; }
     const h = await res.json();
@@ -687,7 +690,6 @@ async function loadHealth() {
     else { dot.className = 'dot bad'; txt.textContent = 'API bermasalah'; }
   } catch {
     if (!isCurrentLoad('health', token)) return;
-    if (redirectToLogin()) return;
     dot.className = 'dot bad'; txt.textContent = 'Tidak bisa terhubung ke API';
   } finally { endLoad('health', token); }
 }
@@ -1766,6 +1768,13 @@ setInterval(() => {
   });
   autoCountdownTick();
 }, 1000);
+
+// sessionStorage bertahan per tab melintasi reload dan navigasi. Penanda
+// redirect dari halaman sebelumnya (401 atau health gagal) bisa tertinggal
+// dan membuat semua loader berhenti di "Memuat…" setelah login ulang di tab
+// yang sama. Halaman dashboard hanya disajikan bila sesi valid, jadi penanda
+// lama dibuang di awal sebelum loader atau toast apa pun berjalan.
+try { sessionStorage.removeItem(LOGIN_GUARD_KEY); } catch (e) {}
 
 // ---------- Init ----------
 document.getElementById('btnLink').addEventListener('click', linkAccounts);
