@@ -8,6 +8,7 @@
     "dev": "node server.ts",
     "dev:worker": "wrangler dev",
     "runner": "node runner.mjs",
+    "bridge": "node bridge.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

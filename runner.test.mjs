@@ -1,7 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor, parseIgCredentials, loginOutcome, parseNopechaKey, captchaSolverEnabled, pickCaptchaGridSize, buildRecognitionRequest, parseRecognitionGrid, describeNopechaError, describeFrames, pickChromeBinary, safeUrl, sanitizeBodySnippet } from './runner.mjs';
+import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, parseMaxOrders, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor, parseIgCredentials, loginOutcome, parseNopechaKey, captchaSolverEnabled, pickCaptchaGridSize, buildRecognitionRequest, parseRecognitionGrid, describeNopechaError, describeFrames, pickChromeBinary, safeUrl, sanitizeBodySnippet } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
   assert.deepEqual(parseTarget('https://www.instagram.com/hujansegerareda/'), { type: 'profile', target: 'hujansegerareda' });
@@ -440,6 +440,17 @@ test('putaran watch: 0 tanpa batas, nilai aneh kembali ke 20', () => {
   assert.equal(parseWatchCycles(undefined), 20);
   assert.equal(parseWatchCycles('abc'), 20);
   assert.equal(parseWatchCycles(-3), 20);
+});
+
+test('batas order: 0 tanpa batas, kosong dan isian rusak kembali ke 25', () => {
+  assert.equal(parseMaxOrders(0), Infinity);
+  assert.equal(parseMaxOrders('0'), Infinity);
+  assert.equal(parseMaxOrders(' 0 '), Infinity);
+  assert.equal(parseMaxOrders(5), 5);
+  assert.equal(parseMaxOrders('4.7'), 4);
+  for (const raw of [undefined, null, '', '   ', 'abc', '-3', 'Infinity', 'NaN']) {
+    assert.equal(parseMaxOrders(raw), 25, String(raw));
+  }
 });
 
 // Order menggantung: satu executed yang diulang tiga kali tetap dilaporkan

@@ -8,6 +8,14 @@ import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
+import {
+  BRIDGE_MAX_BODY_BYTES,
+  bridgeStatus,
+  initialBridgeState,
+  pollBridge,
+  startBridge,
+  stopBridge,
+} from './bridge-core.ts';
 
 function loadEnv(): void {
   try {
@@ -40,6 +48,7 @@ const API_KEY = process.env.PRSOCIAL_API_KEY;
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 const COOKIE_NAME = 'prs_session';
 const MAX_PROXY_BODY_BYTES = 1048576;
+let bridgeState = initialBridgeState();
 
 const encoder = new TextEncoder();
 
@@ -150,6 +159,67 @@ function json(body: unknown, status: number): Response {
   });
 }
 
+async function readBridgeBody(req: Request): Promise<string | null> {
+  const declared = Number(req.headers.get('Content-Length') || 0);
+  if (declared > BRIDGE_MAX_BODY_BYTES) return null;
+  const bytes = await req.arrayBuffer();
+  if (bytes.byteLength > BRIDGE_MAX_BODY_BYTES) return null;
+  return new TextDecoder().decode(bytes);
+}
+
+function hasBridgeToken(req: Request, apiKey: string): boolean {
+  const header = req.headers.get('Authorization') || '';
+  if (!header.startsWith('Bearer ')) return false;
+  const token = header.slice('Bearer '.length).trim();
+  return token.length > 0 && constantTimeEqual(token, apiKey);
+}
+
+async function handleBridge(req: Request, pathname: string, authed: boolean): Promise<Response> {
+  if (pathname === '/bridge/poll') {
+    if (!API_KEY || !hasBridgeToken(req, API_KEY)) {
+      return json({ ok: false, error: 'unauthorized', message: 'Token bridge tidak valid.' }, 401);
+    }
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    const body = await readBridgeBody(req);
+    if (body === null) return json({ ok: false, error: 'payload_too_large', message: 'Body permintaan melebihi batas 64 KiB.' }, 413);
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(body);
+    } catch {}
+    return json(pollBridge(bridgeState, payload, Date.now()), 200);
+  }
+
+  if (!authed) {
+    return json({ error: 'unauthorized', message: 'Login diperlukan. Buka /login untuk masuk dengan API key.' }, 401);
+  }
+
+  if (pathname === '/bridge/status') {
+    if (req.method !== 'GET') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    return json(bridgeStatus(bridgeState, Date.now()), 200);
+  }
+
+  if (pathname === '/bridge/start') {
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    const body = await readBridgeBody(req);
+    if (body === null) return json({ ok: false, error: 'payload_too_large', message: 'Body permintaan melebihi batas 64 KiB.' }, 413);
+    let account: unknown = null;
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed !== null && typeof parsed === 'object' && 'account' in parsed) account = parsed.account;
+    } catch {}
+    const result = startBridge(bridgeState, account, Date.now());
+    return json(result.body, result.status);
+  }
+
+  if (pathname === '/bridge/stop') {
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    const result = stopBridge(bridgeState, Date.now());
+    return json(result.body, result.status);
+  }
+
+  return json({ ok: false, error: 'not_found', message: 'Endpoint bridge tidak ditemukan.' }, 404);
+}
+
 async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
 
@@ -209,6 +279,10 @@ async function handleRequest(req: Request): Promise<Response> {
     }
 
     const authed = API_KEY ? await hasValidSession(req, API_KEY) : false;
+
+    if (url.pathname === '/bridge/status' || url.pathname === '/bridge/start' || url.pathname === '/bridge/stop' || url.pathname === '/bridge/poll') {
+      return handleBridge(req, url.pathname, authed);
+    }
 
     if (url.pathname.startsWith('/api/v1/')) {
       if (!API_KEY) {

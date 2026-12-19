@@ -18,8 +18,15 @@
   },
   "secrets": {
     "required": ["PRSOCIAL_API_KEY"]
-  }
-,
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BRIDGE", "class_name": "BridgeState" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BridgeState"] }
+  ],
   "ratelimits": [
     {
       "name": "LOGIN_LIMIT",

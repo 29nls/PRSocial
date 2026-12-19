@@ -3,15 +3,46 @@
 // Login memakai key yang sama: key dikirim sekali ke /login, ditukar cookie sesi HttpOnly
 // bertanda tangan HMAC (kunci HMAC adalah key itu sendiri), berlaku 24 jam.
 // Rotasi key di PRSocial atau di secret Worker otomatis membatalkan semua sesi lama.
+import {
+  BRIDGE_MAX_BODY_BYTES,
+  bridgeStatus,
+  initialBridgeState,
+  pollBridge,
+  restoreBridgeState,
+  startBridge,
+  stopBridge,
+} from './bridge-core.ts';
+import type { BridgeStateData } from './bridge-core.ts';
+
 const UPSTREAM = 'https://api.pr.social/api/v1';
 const SESSION_TTL_SECONDS = 24 * 60 * 60;
 const COOKIE_NAME = 'prs_session';
 const MAX_PROXY_BODY_BYTES = 1048576;
 
+interface DurableObjectStorageLike {
+  get<T>(key: string): Promise<T | undefined>;
+  put<T>(key: string, value: T): Promise<void>;
+}
+
+interface DurableObjectStateLike {
+  storage: DurableObjectStorageLike;
+  blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+interface DurableObjectStubLike {
+  fetch(request: Request): Promise<Response>;
+}
+
+interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown;
+  get(id: unknown): DurableObjectStubLike;
+}
+
 interface Env {
   PRSOCIAL_API_KEY?: string;
   LOGIN_LIMIT?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
   ASSETS: { fetch(request: Request): Promise<Response> };
+  BRIDGE?: DurableObjectNamespaceLike;
 }
 
 const encoder = new TextEncoder();
@@ -131,6 +162,123 @@ function json(body: unknown, status: number): Response {
   });
 }
 
+const BRIDGE_STORAGE_KEY = 'bridge-state';
+const BRIDGE_DO_NAME = 'local-runner';
+
+async function readBridgeBody(req: Request): Promise<string | null> {
+  const declared = Number(req.headers.get('Content-Length') || 0);
+  if (declared > BRIDGE_MAX_BODY_BYTES) return null;
+  const bytes = await req.arrayBuffer();
+  if (bytes.byteLength > BRIDGE_MAX_BODY_BYTES) return null;
+  return new TextDecoder().decode(bytes);
+}
+
+function hasBridgeToken(req: Request, apiKey: string): boolean {
+  const header = req.headers.get('Authorization') || '';
+  if (!header.startsWith('Bearer ')) return false;
+  const token = header.slice('Bearer '.length).trim();
+  return token.length > 0 && constantTimeEqual(token, apiKey);
+}
+
+async function forwardToBridge(
+  env: Env,
+  path: string,
+  method: string,
+  body?: string,
+): Promise<Response> {
+  const stub = env.BRIDGE!.get(env.BRIDGE!.idFromName(BRIDGE_DO_NAME));
+  const headers = new Headers();
+  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  const res = await stub.fetch(new Request(`https://bridge.internal${path}`, { method, headers, body }));
+  const text = await res.text();
+  return new Response(text, {
+    status: res.status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+async function handleBridge(req: Request, env: Env, pathname: string, apiKey: string | undefined, authed: boolean): Promise<Response> {
+  if (pathname === '/bridge/poll') {
+    if (!apiKey || !hasBridgeToken(req, apiKey)) {
+      return json({ ok: false, error: 'unauthorized', message: 'Token bridge tidak valid.' }, 401);
+    }
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    if (!env.BRIDGE) return json({ ok: false, error: 'bridge_not_configured', message: 'Binding bridge belum tersedia di Worker.' }, 503);
+    const body = await readBridgeBody(req);
+    if (body === null) return json({ ok: false, error: 'payload_too_large', message: 'Body permintaan melebihi batas 64 KiB.' }, 413);
+    return forwardToBridge(env, '/poll', 'POST', body);
+  }
+
+  if (!authed) {
+    return json({ error: 'unauthorized', message: 'Login diperlukan. Buka /login untuk masuk dengan API key.' }, 401);
+  }
+
+  if (pathname === '/bridge/status') {
+    if (req.method !== 'GET') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    if (!env.BRIDGE) return json({ ok: false, error: 'bridge_not_configured', message: 'Binding bridge belum tersedia di Worker.' }, 503);
+    return forwardToBridge(env, '/status', 'GET');
+  }
+
+  if (pathname === '/bridge/start') {
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    if (!env.BRIDGE) return json({ ok: false, error: 'bridge_not_configured', message: 'Binding bridge belum tersedia di Worker.' }, 503);
+    const body = await readBridgeBody(req);
+    if (body === null) return json({ ok: false, error: 'payload_too_large', message: 'Body permintaan melebihi batas 64 KiB.' }, 413);
+    return forwardToBridge(env, '/start', 'POST', body);
+  }
+
+  if (pathname === '/bridge/stop') {
+    if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
+    if (!env.BRIDGE) return json({ ok: false, error: 'bridge_not_configured', message: 'Binding bridge belum tersedia di Worker.' }, 503);
+    return forwardToBridge(env, '/stop', 'POST');
+  }
+
+  return json({ ok: false, error: 'not_found', message: 'Endpoint bridge tidak ditemukan.' }, 404);
+}
+
+export class BridgeState {
+  storage: DurableObjectStorageLike;
+  core: BridgeStateData = initialBridgeState();
+  ready: Promise<void>;
+
+  constructor(state: DurableObjectStateLike, _env: Env) {
+    this.storage = state.storage;
+    this.ready = state.blockConcurrencyWhile(async () => {
+      const saved = await this.storage.get<BridgeStateData>(BRIDGE_STORAGE_KEY);
+      this.core = restoreBridgeState(saved);
+    });
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    await this.ready;
+    const path = new URL(req.url).pathname;
+    const now = Date.now();
+
+    if (path === '/status' && req.method === 'GET') {
+      return json(bridgeStatus(this.core, now), 200);
+    }
+    if (path === '/start' && req.method === 'POST') {
+      const parsed = await req.json().catch(() => null);
+      const account = parsed && typeof parsed === 'object' && 'account' in parsed ? parsed.account : null;
+      const result = startBridge(this.core, account, now);
+      if (result.body.ok) await this.storage.put(BRIDGE_STORAGE_KEY, this.core);
+      return json(result.body, result.status);
+    }
+    if (path === '/stop' && req.method === 'POST') {
+      const result = stopBridge(this.core, now);
+      if (result.body.ok) await this.storage.put(BRIDGE_STORAGE_KEY, this.core);
+      return json(result.body, result.status);
+    }
+    if (path === '/poll' && req.method === 'POST') {
+      const parsed = await req.json().catch(() => null);
+      const result = pollBridge(this.core, parsed, now);
+      await this.storage.put(BRIDGE_STORAGE_KEY, this.core);
+      return json(result, 200);
+    }
+    return json({ ok: false, error: 'not_found', message: 'Endpoint bridge tidak ditemukan.' }, 404);
+  }
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
@@ -203,6 +351,10 @@ export default {
     }
 
     const authed = apiKey ? await hasValidSession(req, apiKey) : false;
+
+    if (url.pathname === '/bridge/status' || url.pathname === '/bridge/start' || url.pathname === '/bridge/stop' || url.pathname === '/bridge/poll') {
+      return handleBridge(req, env, url.pathname, apiKey, authed);
+    }
 
     if (url.pathname.startsWith('/api/v1/')) {
       if (!apiKey) {

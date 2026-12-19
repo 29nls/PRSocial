@@ -72,6 +72,11 @@
   .hidden{display:none}
   .empty{color:var(--muted);padding:20px 16px;text-align:center;animation:emptyPulse 1.6s ease-in-out infinite}
   @keyframes emptyPulse{0%,100%{opacity:1}50%{opacity:.55}}
+  .bridge-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .bridge-status #bridgeText{flex:1;min-width:220px}
+  .bridge-meta{color:var(--muted);font-size:13px;margin-top:4px;min-height:20px}
+  .bridge-log{margin-top:8px;background:#fafafa;border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;background:#f0f0f0;padding:1px 5px;border-radius:3px}
   .url{word-break:break-all}
   .timer{font-weight:700}
   .timer.low{color:var(--red)}
@@ -125,6 +130,7 @@
       <a href="#akun">Akun</a>
       <a href="#order">Order</a>
       <a href="#assignment">Assignment</a>
+      <a href="#runner">Runner</a>
       <a href="#penghasilan">Penghasilan</a>
       <a href="#traffic">Traffic</a>
     </nav>
@@ -237,6 +243,26 @@
   <section class="card section" id="assignment">
     <h2>Assignment aktif</h2>
     <div id="assignBox" class="empty">Belum ada assignment.</div>
+  </section>
+
+  <!-- Runner lokal -->
+  <section class="card section" id="runner" aria-labelledby="runnerTitle">
+    <h2 id="runnerTitle">Runner lokal</h2>
+    <p class="muted">Mulai dan hentikan <code>runner.mjs</code> di komputer ini dari dashboard. Komputer harus menjalankan <code>node bridge.mjs</code>; bridge hanya membuka koneksi keluar, tanpa port masuk.</p>
+    <div class="bridge-status">
+      <span id="bridgeState" class="pill p-yellow">Memuat</span>
+      <span id="bridgeText" class="muted" role="status" aria-live="polite">Memuat status bridge…</span>
+    </div>
+    <div id="bridgeMeta" class="bridge-meta"></div>
+    <label for="bridgeAccount">Akun Instagram untuk runner</label>
+    <select id="bridgeAccount" aria-describedby="bridgeAccountHint"><option value="">(memuat akun…)</option></select>
+    <p id="bridgeAccountHint" class="muted" style="margin-top:4px">Pilih akun aktif. Runner memakai folder profil ~/.prsocial-ig-&lt;username&gt; di komputer.</p>
+    <div class="row" style="margin-top:4px">
+      <button class="btn green" id="btnBridgeStart" type="button" disabled>Mulai runner lokal</button>
+      <button class="btn gray" id="btnBridgeStop" type="button" disabled>Hentikan runner</button>
+    </div>
+    <h3 style="font-size:14px;margin:16px 0 4px">Log runner</h3>
+    <pre id="bridgeLog" class="bridge-log" tabindex="0" aria-label="Log runner lokal">Belum ada log dari runner.</pre>
   </section>
 
   <!-- Catatan penghasilan lokal -->
@@ -416,6 +442,14 @@ let accounts = [];
 let services = [];
 let assignments = []; // {order_id, url, account, serviceName, reward, deadline, mode}
 
+// Status terakhir bridge lokal. bridgeBusy menahan klik ganda selama request
+// mulai/berhenti berjalan; bridgeSeq membuang balasan GET yang lebih lama dari
+// respons POST agar status tidak mundur.
+let bridgeStatus = null;
+let bridgeBusy = false;
+let bridgeLoadError = '';
+let bridgeSeq = 0;
+
 // Assignment disimpan di localStorage agar tidak hilang saat halaman dimuat ulang.
 // Hanya assignment yang belum kedaluwarsa yang dipulihkan.
 const ASSIGN_KEY = 'prsocial.assignments';
@@ -561,9 +595,9 @@ function redirectToLogin() {
   return true;
 }
 
-async function api(path, opts) {
+async function api(path, opts, base) {
   if (loginRedirectScheduled()) throw new Error('Sesi berakhir. Silakan masuk lagi.');
-  const res = await fetch(BASE + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
+  const res = await fetch((base || BASE) + path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts || {}));
   // Sesi kedaluwarsa: kembali ke halaman masuk, jangan biarkan dashboard
   // menampilkan error JSON mentah sampai pengguna menekan tombol berulang kali.
   if (res.status === 401) {
@@ -574,7 +608,7 @@ async function api(path, opts) {
   try { data = await res.json(); } catch { throw new Error('Server membalas bukan JSON (HTTP ' + res.status + ')'); }
   if (!data || typeof data !== 'object') throw new Error('Server membalas format tidak dikenal (HTTP ' + res.status + ')');
   if (data.error) {
-    const e = new Error(errText(data));
+    const e = new Error(typeof data.message === 'string' && data.message ? data.message : errText(data));
     e.code = data.error;
     e.retry_after = data.retry_after != null ? +data.retry_after : null;
     throw e;
@@ -760,9 +794,19 @@ async function loadAccounts(force) {
       ? actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + ' (' + esc(a.platform) + ')</option>').join('')
       : '<option value="">(tidak ada akun aktif)</option>';
     if (prev && actives.some(a => a.username === prev)) sel.value = prev;
+    const bridgeSel = document.getElementById('bridgeAccount');
+    const prevBridge = bridgeSel.value;
+    bridgeSel.innerHTML = actives.length
+      ? actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + '</option>').join('')
+      : '<option value="">(tidak ada akun aktif)</option>';
+    if (prevBridge && actives.some(a => a.username === prevBridge)) bridgeSel.value = prevBridge;
+    renderBridge();
   } catch (e) {
     if (!isCurrentLoad('accounts', token)) return;
     box.innerHTML = '<div class="empty">Gagal memuat akun: ' + esc(e.message) + '</div>';
+    const bridgeSel = document.getElementById('bridgeAccount');
+    bridgeSel.innerHTML = '<option value="">(tidak ada akun aktif)</option>';
+    renderBridge();
   }
   finally { endLoad('accounts', token); }
 }
@@ -1111,7 +1155,7 @@ function autoStatus(text) {
 }
 
 function autoButtons() {
-  document.getElementById('btnAutoStart').disabled = autoOn;
+  bridgeSyncAutoButton();
   document.getElementById('btnAutoStop').disabled = !autoOn;
   document.getElementById('btnAutoDone').disabled = !(autoOn && autoCurrent);
   document.getElementById('btnGetOrder').disabled = autoOn;
@@ -1124,6 +1168,7 @@ function autoButtons() {
   if (cancelBtn) cancelBtn.disabled = !(autoOn && autoFull && autoCurrent && autoReportAt > 0 && !autoBusy);
   saveAutoState();
   autoCountdownTick();
+  renderBridge();
 }
 
 function autoStop(reason) {
@@ -1364,6 +1409,7 @@ async function autoReportRun(a, source) {
 
 function autoStart() {
   if (autoOn) return;
+  if (bridgeBlocksAuto()) { toast('Runner lokal sedang aktif. Hentikan runner dulu sebelum memulai mode otomatis.', 'err'); return; }
   const account = document.getElementById('selAccount').value;
   if (!account) { toast('Pilih akun aktif dulu.', 'err'); return; }
   if (!document.getElementById('selService').value) { toast('Pilih layanan dulu.', 'err'); return; }
@@ -1776,6 +1822,176 @@ setInterval(() => {
 // lama dibuang di awal sebelum loader atau toast apa pun berjalan.
 try { sessionStorage.removeItem(LOGIN_GUARD_KEY); } catch (e) {}
 
+// ---------- Runner lokal (bridge) ----------
+// Bridge berjalan di komputer pengguna dan melakukan polling keluar ke Worker.
+// Halaman ini hanya membaca status dan mengantre perintah mulai/berhenti.
+
+function bridgePending(st) { return !!(st && st.command); }
+function bridgeActive(st) {
+  const state = st && st.bridge ? st.bridge.state : '';
+  return state === 'starting' || state === 'running' || state === 'stopping';
+}
+// Mode otomatis browser dan runner lokal tidak boleh jalan bersamaan.
+function bridgeBlocksAuto() {
+  return bridgeBusy || bridgePending(bridgeStatus) || bridgeActive(bridgeStatus);
+}
+function bridgeSyncAutoButton() {
+  const btn = document.getElementById('btnAutoStart');
+  if (btn) btn.disabled = autoOn || bridgeBlocksAuto();
+}
+
+function renderBridge() {
+  const pill = document.getElementById('bridgeState');
+  const text = document.getElementById('bridgeText');
+  const meta = document.getElementById('bridgeMeta');
+  const logBox = document.getElementById('bridgeLog');
+  const startBtn = document.getElementById('btnBridgeStart');
+  const stopBtn = document.getElementById('btnBridgeStop');
+  const sel = document.getElementById('bridgeAccount');
+  if (!pill || !text || !meta || !logBox || !startBtn || !stopBtn || !sel) return;
+
+  const st = bridgeStatus;
+  const logs = st && st.bridge && Array.isArray(st.bridge.logs) ? st.bridge.logs : [];
+  const logText = logs.length ? logs.join('\n') : 'Belum ada log dari runner.';
+  if (logBox.textContent !== logText) {
+    logBox.textContent = logText;
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  if (!st || bridgeLoadError) {
+    if (bridgeLoadError) {
+      pill.className = 'pill p-red';
+      pill.textContent = 'Gagal memuat';
+      text.textContent = 'Gagal memuat status bridge: ' + bridgeLoadError;
+    } else {
+      pill.className = 'pill p-yellow';
+      pill.textContent = 'Memuat';
+      text.textContent = 'Memuat status bridge…';
+    }
+    meta.textContent = '';
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    sel.disabled = true;
+    bridgeSyncAutoButton();
+    return;
+  }
+
+  const b = st.bridge && typeof st.bridge === 'object' ? st.bridge : {};
+  const state = b.state || 'idle';
+  const cmd = st.command || null;
+  let pillCls = 'pill p-blue';
+  let pillText = 'Online';
+  let mainText = '';
+
+  if (!st.online) {
+    pillCls = 'pill p-yellow';
+    pillText = 'Offline';
+    mainText = 'Bridge lokal belum terhubung. Jalankan node bridge.mjs di komputer ini.';
+  } else if (state === 'running') {
+    pillCls = 'pill p-green';
+    pillText = 'Berjalan';
+    mainText = 'Runner berjalan' + (b.account ? ' untuk @' + b.account : '') + (b.pid ? ' (PID ' + b.pid + ')' : '') + '.';
+  } else if (state === 'starting') {
+    pillText = 'Memulai';
+    mainText = 'Runner sedang dimulai' + (b.account ? ' untuk @' + b.account : '') + '…';
+  } else if (state === 'stopping') {
+    pillText = 'Menghentikan';
+    mainText = 'Runner sedang dihentikan…';
+  } else if (state === 'error') {
+    pillCls = 'pill p-red';
+    pillText = 'Error';
+    mainText = 'Runner berhenti dengan error.' + (b.lastError ? ' ' + b.lastError : ' Cek log di bawah.');
+  } else {
+    pillCls = 'pill p-green';
+    pillText = 'Online';
+    mainText = 'Bridge terhubung. Runner tidak berjalan.';
+  }
+
+  if (cmd) {
+    mainText += ' Perintah ' + (cmd.action === 'start' ? 'mulai' : 'berhenti') + (cmd.action === 'start' && cmd.account ? ' untuk @' + cmd.account : '') + ' menunggu bridge lokal.';
+  }
+  pill.className = pillCls;
+  pill.textContent = pillText;
+  text.textContent = mainText;
+
+  const parts = [];
+  if (b.account) parts.push('Akun: @' + b.account);
+  if (b.pid) parts.push('PID: ' + b.pid);
+  if (b.startedAt) {
+    const started = new Date(b.startedAt);
+    if (!isNaN(started.getTime())) parts.push('Mulai: ' + started.toLocaleTimeString('id-ID'));
+  }
+  if (b.exitCode != null) parts.push('Kode keluar: ' + b.exitCode);
+  if (b.lastError && state !== 'error') parts.push('Error terakhir: ' + b.lastError);
+  meta.textContent = parts.join(' · ');
+
+  const pending = !!cmd;
+  const active = bridgeActive(st);
+  const offline = !st.online;
+  if (state === 'running' && b.account) {
+    const hasOption = Array.from(sel.options).some(o => o.value === b.account);
+    if (hasOption) sel.value = b.account;
+  }
+  sel.disabled = bridgeBusy || pending || active;
+  startBtn.disabled = bridgeBusy || offline || pending || active || autoOn || !sel.value;
+  stopBtn.disabled = bridgeBusy || offline || pending || !active;
+  bridgeSyncAutoButton();
+}
+
+async function loadBridge() {
+  if (loginRedirectScheduled()) return;
+  const token = beginLoad('bridge');
+  if (!token) return;
+  const seq = bridgeSeq;
+  try {
+    const d = await api('/status', undefined, '/bridge');
+    if (!isCurrentLoad('bridge', token) || seq !== bridgeSeq) return;
+    bridgeStatus = d;
+    bridgeLoadError = '';
+  } catch (e) {
+    if (!isCurrentLoad('bridge', token) || seq !== bridgeSeq) return;
+    bridgeLoadError = e && e.message ? e.message : 'Permintaan gagal.';
+  } finally { endLoad('bridge', token); }
+  renderBridge();
+}
+
+async function bridgeAction(path, opts) {
+  if (bridgeBusy) return;
+  bridgeBusy = true;
+  renderBridge();
+  try {
+    const d = await api(path, opts, '/bridge');
+    bridgeSeq += 1;
+    bridgeStatus = d;
+    bridgeLoadError = '';
+  } catch (e) {
+    if (!loginRedirectPending) toast(e && e.message ? e.message : 'Permintaan gagal.', 'err');
+  } finally {
+    bridgeBusy = false;
+    renderBridge();
+  }
+}
+
+function startBridge() {
+  if (bridgeBusy) return;
+  if (autoOn) { toast('Hentikan mode otomatis dulu sebelum memulai runner lokal.', 'err'); return; }
+  if (!bridgeStatus || !bridgeStatus.online) { toast('Bridge lokal belum terhubung. Jalankan node bridge.mjs di komputer ini.', 'err'); return; }
+  if (bridgePending(bridgeStatus)) { toast('Masih ada perintah yang menunggu bridge. Coba lagi sebentar.', 'err'); return; }
+  if (bridgeActive(bridgeStatus)) { toast('Runner lokal masih berjalan atau sedang diproses.', 'err'); return; }
+  const account = document.getElementById('bridgeAccount').value;
+  if (!/^[A-Za-z0-9._]{1,30}$/.test(account)) {
+    toast('Pilih akun aktif dulu.', 'err');
+    document.getElementById('bridgeAccount').focus();
+    return;
+  }
+  return bridgeAction('/start', { method: 'POST', body: JSON.stringify({ account: account }) });
+}
+
+function stopBridge() {
+  if (bridgeBusy) return;
+  return bridgeAction('/stop', { method: 'POST', body: '{}' });
+}
+
 // ---------- Init ----------
 document.getElementById('btnLink').addEventListener('click', linkAccounts);
 document.getElementById('btnGetOrder').addEventListener('click', getOrderSingle);
@@ -1788,6 +2004,9 @@ document.getElementById('btnRefreshServices').addEventListener('click', e => ref
 document.getElementById('btnRefreshTraffic').addEventListener('click', e => refreshVia(e.currentTarget, () => loadTrafficAll(true)));
 document.getElementById('btnTrafficOrders').addEventListener('click', () => loadTrafficOrders());
 document.getElementById('btnRefreshAccounts').addEventListener('click', e => refreshVia(e.currentTarget, () => loadAccounts(true)));
+document.getElementById('btnBridgeStart').addEventListener('click', startBridge);
+document.getElementById('btnBridgeStop').addEventListener('click', stopBridge);
+document.getElementById('bridgeAccount').addEventListener('change', renderBridge);
 document.getElementById('autoNotify').addEventListener('change', autoNotifyStatusText);
 document.getElementById('btnClearEarnings').addEventListener('click', () => {
   if (!confirm('Hapus catatan penghasilan lokal ini? Saldo resmi di PR.SOCIAL tidak ikut terhapus.')) return;
@@ -1808,6 +2027,7 @@ if (assignments.length) toast(assignments.length + ' assignment dipulihkan dari 
 // setelahnya, jadi tanpa cek ini permintaan baru terus dibuat selama halaman
 // masih terbuka menuju /login.
 if (!loginRedirectPending) loadHealth();
+if (!loginRedirectPending) loadBridge();
 if (!loginRedirectPending) loadTrafficAll();
 Promise.allSettled(loginRedirectPending ? [] : [loadServices(), loadAccounts()]).then(() => {
   const saved = loadAutoState();
@@ -1824,6 +2044,10 @@ setInterval(() => {
   if (loginRedirectPending) { clearInterval(this); return; }
   loadHealth();
 }, 30000);
+setInterval(() => {
+  if (loginRedirectPending) return;
+  loadBridge();
+}, 5000);
 </script>
 </body>
 </html>

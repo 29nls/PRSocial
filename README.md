@@ -192,7 +192,7 @@ Perilaku:
 - Runner melewati slot akun untuk sementara bila server menolak dengan `account_check_pending`, `account_check_failed`, atau `account_not_linked`.
 - Order yang gagal dikerjakan dilepas dengan `/ignore` supaya tidak menahan akun. Order yang berhasil dilaporkan dengan `/report`.
 - Jeda antar-order mengikuti kolom `delay` layanan (15 detik).
-- Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25).
+- Batas order per run: `PRSOCIAL_MAX_ORDERS` (default 25; `0` berarti tanpa batas).
 - `--dry-run` hanya membaca layanan dan akun, tidak mengambil order.
 - `--watch` mengulang putaran tiap `PRSOCIAL_WATCH_DELAY` detik (default 90) sampai `PRSOCIAL_WATCH_CYCLES` putaran (default 20; `0` berarti tanpa batas). Chromium dibuka hanya saat ada aksi lalu ditutup, jadi crash satu order tidak mematikan run dan memori tidak menumpuk. Saat server menjawab `flood`/`account_limit`/`account_paused`, runner menunggu `retry_after` (maks 120 detik) lalu lanjut.
 - Putaran `--watch` yang gagal tidak menghentikan run: runner menulis `Putaran N gagal: ...` lalu menunggu backoff seperti biasa. Sesi Instagram yang mati dikecualikan: run berhenti dan meminta `--login`.
@@ -216,3 +216,37 @@ Catatan API PR.SOCIAL (diukur 2026-12-11):
 - `available` di `/services` adalah jumlah order terbuka global, bukan jumlah yang akan ditawarkan ke akun Anda. `empty` dengan `available > 0` normal: order bisa sudah pernah dikerjakan akun itu, sudah member, beda negara, atau di-ignore dalam 24 jam terakhir.
 
 Variabel opsional: `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`), `PRSOCIAL_PROFILE`, `CHROME_PATH`, `PRSOCIAL_MAX_ORDERS`, `PRSOCIAL_JOURNAL`, `PRSOCIAL_LOG_DIR` (default `~/.prsocial-logs`), `PRSOCIAL_WATCH_CYCLES` (`0` berarti tanpa batas).
+
+## Bridge lokal (kontrol runner dari dashboard)
+
+Bridge menghubungkan tombol start/stop di dashboard Worker dengan `runner.mjs` di komputer ini. Bridge hanya melakukan polling keluar ke Worker (`POST /bridge/poll`), jadi tidak ada port masuk yang dibuka di komputer.
+
+Jalankan di terminal lain:
+
+```bash
+node bridge.mjs
+```
+
+atau:
+
+```bash
+npm run bridge
+```
+
+Bridge membaca `.env` seperti `server.ts` dan memakai `PRSOCIAL_API_KEY` untuk autentikasi ke Worker. Worker harus sudah di-deploy ulang (`npm run deploy`) karena endpoint bridge memakai Durable Object `BridgeState` dengan binding `BRIDGE`.
+
+Cara pakai:
+
+- Buka dashboard, buka panel **Runner lokal**, pilih akun Instagram, lalu tekan **Mulai runner lokal**. Runner berjalan dengan `--watch`.
+- Profil browser akun harus sudah ada di `~/.prsocial-ig-<username>`. Login sekali dengan `npm run runner -- --login` atau `--auto-login` sebelum start dari bridge. Bila profil belum ada, bridge melaporkan error tanpa menjalankan runner.
+- Tekan **Hentikan runner** untuk mengirim SIGTERM ke grup proses runner. Bila belum berhenti dalam 8 detik, bridge mengirim SIGKILL.
+- Bridge mencatat PID di `~/.prsocial-bridge.pid` supaya dua instance tidak berjalan bersamaan, dan membersihkan proses anak saat `Ctrl+C` atau SIGTERM.
+- Log runner (40 baris terakhir) dan status proses tampil di panel **Runner lokal** dashboard.
+
+Variabel bridge:
+
+- `PRSOCIAL_BRIDGE_POLL_MS` (default 3000): jeda polling ke Worker.
+- `PRSOCIAL_BRIDGE_RUNNER`: path lain ke `runner.mjs` (default `runner.mjs` di folder yang sama dengan `bridge.mjs`).
+- `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`): URL Worker tujuan polling.
+
+Proses runner yang dijalankan bridge mewarisi environment bridge dengan `PRSOCIAL_PROFILE=~/.prsocial-ig-<username>`, `PRSOCIAL_DASHBOARD`, serta default `PRSOCIAL_WATCH_CYCLES=0`, `PRSOCIAL_MAX_ORDERS=0`, dan `PRSOCIAL_HEADLESS=0` (jendela browser terlihat) bila variabel itu belum diatur. Peringatan Terms of Service Instagram di bagian runner tetap berlaku untuk semua run yang dimulai dari bridge.

@@ -31,7 +31,7 @@ const AUTO_LOGIN_INDEX = process.argv.indexOf('--auto-login');
 const AUTO_LOGIN = AUTO_LOGIN_INDEX !== -1;
 const AUTO_LOGIN_ARG = AUTO_LOGIN ? process.argv[AUTO_LOGIN_INDEX + 1] : null;
 const AUTO_LOGIN_USER = AUTO_LOGIN_ARG && !AUTO_LOGIN_ARG.startsWith('--') ? AUTO_LOGIN_ARG : null;
-const MAX_ORDERS = envNumber('PRSOCIAL_MAX_ORDERS', 25, { integer: true });
+const MAX_ORDERS = parseMaxOrders(process.env.PRSOCIAL_MAX_ORDERS);
 // Catatan per run: terminal bisa ditutup, tapi jejak run tetap perlu dibaca
 // sesudahnya. Semua baris log() ikut ditulis ke berkas di direktori ini.
 const LOG_DIR = process.env.PRSOCIAL_LOG_DIR || join(homedir(), '.prsocial-logs');
@@ -108,6 +108,13 @@ export function parseWatchCycles(raw) {
   // batas putaran, jadi diperiksa sebelum parser umum menolaknya sebagai nol.
   if (Number(raw) === 0) return Infinity;
   return parseEnvNumber(raw, 20, { integer: true }).value;
+}
+
+// Batas order per run: 0 berarti tanpa batas. String kosong tetap ditolak
+// sebagai default 25, bukan dibaca Number('') === 0.
+export function parseMaxOrders(raw) {
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '' && Number(raw) === 0) return Infinity;
+  return parseEnvNumber(raw, 25, { integer: true }).value;
 }
 
 // Satu pintu keputusan sesi mati: sesi, checkpoint, dan captcha menghentikan
@@ -2496,7 +2503,7 @@ async function main() {
       }
     }
 
-    if (process.env.PRSOCIAL_MAX_ORDERS) log(`Batas order: ${MAX_ORDERS}`);
+    if (process.env.PRSOCIAL_MAX_ORDERS) log(`Batas order: ${MAX_ORDERS === Infinity ? 'tanpa batas' : MAX_ORDERS}`);
     log(`Selesai. Dilaporkan: ${done}. Dilewati: ${skipped}.`);
     // Penanda hasil supaya bisa diperiksa otomatis tanpa membaca seluruh log.
     if (done > 0) {
