@@ -8,6 +8,7 @@ export interface BridgeCommand {
   id: number;
   action: BridgeAction;
   account: string | null;
+  accounts: string[];
   createdAt: number;
 }
 
@@ -17,6 +18,7 @@ export interface BridgeStateData {
   seenAt: number;
   state: BridgeLifecycle;
   account: string | null;
+  accounts: string[];
   pid: number | null;
   startedAt: string | null;
   exitCode: number | null;
@@ -32,6 +34,7 @@ export interface BridgeStatusView {
   bridge: {
     state: BridgeLifecycle;
     account: string | null;
+    accounts: string[];
     pid: number | null;
     startedAt: string | null;
     exitCode: number | null;
@@ -54,6 +57,7 @@ export interface BridgeResult {
 
 export const BRIDGE_ONLINE_TTL_MS = 15000;
 export const BRIDGE_ACCOUNT_PATTERN = /^[A-Za-z0-9._]{1,30}$/;
+export const BRIDGE_MAX_ACCOUNTS = 50;
 export const BRIDGE_MAX_BODY_BYTES = 65536;
 export const BRIDGE_LOG_LIMIT = 40;
 export const BRIDGE_LOG_LINE_MAX = 400;
@@ -69,6 +73,7 @@ export function initialBridgeState(): BridgeStateData {
     seenAt: 0,
     state: 'idle',
     account: null,
+    accounts: [],
     pid: null,
     startedAt: null,
     exitCode: null,
@@ -79,6 +84,34 @@ export function initialBridgeState(): BridgeStateData {
 
 export function isValidBridgeAccount(value: unknown): value is string {
   return typeof value === 'string' && BRIDGE_ACCOUNT_PATTERN.test(value);
+}
+
+function sanitizeAccounts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (out.length >= BRIDGE_MAX_ACCOUNTS) break;
+    if (!isValidBridgeAccount(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function parseStartAccounts(value: unknown): string[] | null {
+  const raw = Array.isArray(value) ? value : [value];
+  if (raw.length === 0 || raw.length > BRIDGE_MAX_ACCOUNTS) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isValidBridgeAccount(item)) return null;
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out.length ? out : null;
 }
 
 export function bridgeOnline(data: BridgeStateData, now: number): boolean {
@@ -123,7 +156,7 @@ function readField(input: unknown, key: string): unknown {
 }
 
 function copyCommand(command: BridgeCommand | null): BridgeCommand | null {
-  return command ? { ...command } : null;
+  return command ? { ...command, accounts: [...command.accounts] } : null;
 }
 
 export function bridgeStatus(data: BridgeStateData, now: number): BridgeStatusView {
@@ -135,6 +168,7 @@ export function bridgeStatus(data: BridgeStateData, now: number): BridgeStatusVi
     bridge: {
       state: data.state,
       account: data.account,
+      accounts: [...data.accounts],
       pid: data.pid,
       startedAt: data.startedAt,
       exitCode: data.exitCode,
@@ -157,20 +191,21 @@ function runnerBusy(): BridgeResult {
   return fail(409, 'runner_busy', 'Runner masih berjalan atau perintah sebelumnya belum selesai.');
 }
 
-function pendingCommand(data: BridgeStateData, action: BridgeAction, account: string | null, now: number): BridgeCommand {
+function pendingCommand(data: BridgeStateData, action: BridgeAction, accounts: string[], now: number): BridgeCommand {
   const id = data.seq + 1;
   data.seq = id;
-  data.command = { id, action, account, createdAt: now };
+  data.command = { id, action, account: accounts.length ? accounts[0] : null, accounts: [...accounts], createdAt: now };
   return data.command;
 }
 
 export function startBridge(data: BridgeStateData, account: unknown, now: number): BridgeResult {
-  if (!isValidBridgeAccount(account)) {
+  const accounts = parseStartAccounts(account);
+  if (!accounts) {
     return fail(400, 'invalid_account', 'Username Instagram tidak valid.');
   }
   if (!bridgeOnline(data, now)) return bridgeOffline();
   if (data.command || ['running', 'starting', 'stopping'].includes(data.state)) return runnerBusy();
-  pendingCommand(data, 'start', account, now);
+  pendingCommand(data, 'start', accounts, now);
   return { status: 200, body: bridgeStatus(data, now) };
 }
 
@@ -180,7 +215,7 @@ export function stopBridge(data: BridgeStateData, now: number): BridgeResult {
   if (!['running', 'starting', 'stopping'].includes(data.state)) {
     return fail(409, 'runner_not_running', 'Runner tidak sedang berjalan.');
   }
-  pendingCommand(data, 'stop', null, now);
+  pendingCommand(data, 'stop', [], now);
   return { status: 200, body: bridgeStatus(data, now) };
 }
 
@@ -195,6 +230,8 @@ export function pollBridge(data: BridgeStateData, payload: unknown, now: number)
   const accountRaw = readField(payload, 'account');
   data.state = lifecycle(readField(payload, 'state'));
   data.account = isValidBridgeAccount(accountRaw) ? accountRaw : null;
+  data.accounts = sanitizeAccounts(readField(payload, 'accounts'));
+  if (!data.accounts.length && data.account) data.accounts = [data.account];
   data.pid = positiveInt(readField(payload, 'pid'));
   data.startedAt = boundedText(readField(payload, 'startedAt'), BRIDGE_STARTED_AT_MAX);
   data.exitCode = intOrNull(readField(payload, 'exitCode'));
@@ -219,6 +256,8 @@ export function restoreBridgeState(value: unknown): BridgeStateData {
   const accountRaw = readField(value, 'account');
   base.state = lifecycle(readField(value, 'state'));
   base.account = isValidBridgeAccount(accountRaw) ? accountRaw : null;
+  base.accounts = sanitizeAccounts(readField(value, 'accounts'));
+  if (!base.accounts.length && base.account) base.accounts = [base.account];
   base.pid = positiveInt(readField(value, 'pid'));
   base.startedAt = boundedText(readField(value, 'startedAt'), BRIDGE_STARTED_AT_MAX);
   base.exitCode = intOrNull(readField(value, 'exitCode'));
@@ -234,10 +273,16 @@ export function restoreBridgeState(value: unknown): BridgeStateData {
     if (id > 0 && action) {
       const account = readField(command, 'account');
       const createdAt = readField(command, 'createdAt');
+      const commandAccounts = sanitizeAccounts(readField(command, 'accounts'));
+      const resolvedAccount = action === 'start' && isValidBridgeAccount(account) ? account : null;
+      const resolvedAccounts = action === 'start'
+        ? (commandAccounts.length ? commandAccounts : (resolvedAccount ? [resolvedAccount] : []))
+        : [];
       base.command = {
         id,
         action,
-        account: action === 'start' && isValidBridgeAccount(account) ? account : null,
+        account: resolvedAccount ?? (resolvedAccounts.length ? resolvedAccounts[0] : null),
+        accounts: resolvedAccounts,
         createdAt: typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : 0,
       };
     }

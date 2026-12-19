@@ -202,12 +202,15 @@ async function handleBridge(req: Request, pathname: string, authed: boolean): Pr
     if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed', message: 'Metode tidak diizinkan.' }, 405);
     const body = await readBridgeBody(req);
     if (body === null) return json({ ok: false, error: 'payload_too_large', message: 'Body permintaan melebihi batas 64 KiB.' }, 413);
-    let account: unknown = null;
+    let target: unknown = null;
     try {
       const parsed = JSON.parse(body);
-      if (parsed !== null && typeof parsed === 'object' && 'account' in parsed) account = parsed.account;
+      if (parsed !== null && typeof parsed === 'object') {
+        if ('accounts' in parsed) target = parsed.accounts;
+        else if ('account' in parsed) target = parsed.account;
+      }
     } catch {}
-    const result = startBridge(bridgeState, account, Date.now());
+    const result = startBridge(bridgeState, target, Date.now());
     return json(result.body, result.status);
   }
 

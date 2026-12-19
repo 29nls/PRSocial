@@ -259,8 +259,12 @@ export class BridgeState {
     }
     if (path === '/start' && req.method === 'POST') {
       const parsed = await req.json().catch(() => null);
-      const account = parsed && typeof parsed === 'object' && 'account' in parsed ? parsed.account : null;
-      const result = startBridge(this.core, account, now);
+      let target: unknown = null;
+      if (parsed && typeof parsed === 'object') {
+        if ('accounts' in parsed) target = parsed.accounts;
+        else if ('account' in parsed) target = parsed.account;
+      }
+      const result = startBridge(this.core, target, now);
       if (result.body.ok) await this.storage.put(BRIDGE_STORAGE_KEY, this.core);
       return json(result.body, result.status);
     }

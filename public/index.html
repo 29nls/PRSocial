@@ -256,7 +256,7 @@
     <div id="bridgeMeta" class="bridge-meta"></div>
     <label for="bridgeAccount">Akun Instagram untuk runner</label>
     <select id="bridgeAccount" aria-describedby="bridgeAccountHint"><option value="">(memuat akun…)</option></select>
-    <p id="bridgeAccountHint" class="muted" style="margin-top:4px">Pilih akun aktif. Runner memakai folder profil ~/.prsocial-ig-&lt;username&gt; di komputer.</p>
+    <p id="bridgeAccountHint" class="muted" style="margin-top:4px">Pilih satu akun atau semua akun aktif. Mode semua akun menjalankan runner bergantian (sequential), satu akun per giliran, memakai folder profil ~/.prsocial-ig-&lt;username&gt; di komputer.</p>
     <div class="row" style="margin-top:4px">
       <button class="btn green" id="btnBridgeStart" type="button" disabled>Mulai runner lokal</button>
       <button class="btn gray" id="btnBridgeStop" type="button" disabled>Hentikan runner</button>
@@ -796,10 +796,15 @@ async function loadAccounts(force) {
     if (prev && actives.some(a => a.username === prev)) sel.value = prev;
     const bridgeSel = document.getElementById('bridgeAccount');
     const prevBridge = bridgeSel.value;
-    bridgeSel.innerHTML = actives.length
-      ? actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + '</option>').join('')
-      : '<option value="">(tidak ada akun aktif)</option>';
-    if (prevBridge && actives.some(a => a.username === prevBridge)) bridgeSel.value = prevBridge;
+    if (actives.length) {
+      const opts = [];
+      if (actives.length > 1) opts.push('<option value="__all__">Semua akun aktif (' + actives.length + ')</option>');
+      opts.push(...actives.map(a => '<option value="' + esc(a.username) + '">@' + esc(a.username) + '</option>'));
+      bridgeSel.innerHTML = opts.join('');
+      if (prevBridge && ((prevBridge === '__all__' && actives.length > 1) || actives.some(a => a.username === prevBridge))) bridgeSel.value = prevBridge;
+    } else {
+      bridgeSel.innerHTML = '<option value="">(tidak ada akun aktif)</option>';
+    }
     renderBridge();
   } catch (e) {
     if (!isCurrentLoad('accounts', token)) return;
@@ -1890,7 +1895,10 @@ function renderBridge() {
   } else if (state === 'running') {
     pillCls = 'pill p-green';
     pillText = 'Berjalan';
-    mainText = 'Runner berjalan' + (b.account ? ' untuk @' + b.account : '') + (b.pid ? ' (PID ' + b.pid + ')' : '') + '.';
+    const seq = Array.isArray(b.accounts) ? b.accounts : [];
+    const pos = b.account ? seq.indexOf(b.account) : -1;
+    const progress = seq.length > 1 ? ' (akun ' + (pos >= 0 ? pos + 1 : '?') + '/' + seq.length + ')' : '';
+    mainText = 'Runner berjalan' + (b.account ? ' untuk @' + b.account : '') + progress + (b.pid ? ' (PID ' + b.pid + ')' : '') + '.';
   } else if (state === 'starting') {
     pillText = 'Memulai';
     mainText = 'Runner sedang dimulai' + (b.account ? ' untuk @' + b.account : '') + '…';
@@ -1908,7 +1916,11 @@ function renderBridge() {
   }
 
   if (cmd) {
-    mainText += ' Perintah ' + (cmd.action === 'start' ? 'mulai' : 'berhenti') + (cmd.action === 'start' && cmd.account ? ' untuk @' + cmd.account : '') + ' menunggu bridge lokal.';
+    const cmdAccounts = Array.isArray(cmd.accounts) ? cmd.accounts : [];
+    const target = cmd.action === 'start'
+      ? (cmdAccounts.length > 1 ? ' untuk ' + cmdAccounts.length + ' akun' : (cmd.account ? ' untuk @' + cmd.account : ''))
+      : '';
+    mainText += ' Perintah ' + (cmd.action === 'start' ? 'mulai' : 'berhenti') + target + ' menunggu bridge lokal.';
   }
   pill.className = pillCls;
   pill.textContent = pillText;
@@ -1916,6 +1928,7 @@ function renderBridge() {
 
   const parts = [];
   if (b.account) parts.push('Akun: @' + b.account);
+  if (Array.isArray(b.accounts) && b.accounts.length > 1) parts.push('Total: ' + b.accounts.length + ' akun');
   if (b.pid) parts.push('PID: ' + b.pid);
   if (b.startedAt) {
     const started = new Date(b.startedAt);
@@ -1928,7 +1941,10 @@ function renderBridge() {
   const pending = !!cmd;
   const active = bridgeActive(st);
   const offline = !st.online;
-  if (state === 'running' && b.account) {
+  const activeAccounts = Array.isArray(b.accounts) ? b.accounts : [];
+  if (active && activeAccounts.length > 1) {
+    if (Array.from(sel.options).some(o => o.value === '__all__')) sel.value = '__all__';
+  } else if (state === 'running' && b.account) {
     const hasOption = Array.from(sel.options).some(o => o.value === b.account);
     if (hasOption) sel.value = b.account;
   }
@@ -1979,6 +1995,15 @@ function startBridge() {
   if (bridgePending(bridgeStatus)) { toast('Masih ada perintah yang menunggu bridge. Coba lagi sebentar.', 'err'); return; }
   if (bridgeActive(bridgeStatus)) { toast('Runner lokal masih berjalan atau sedang diproses.', 'err'); return; }
   const account = document.getElementById('bridgeAccount').value;
+  if (account === '__all__') {
+    const names = accounts.filter(a => a.status === 'active').map(a => a.username);
+    if (!names.length) {
+      toast('Tidak ada akun aktif untuk dijalankan.', 'err');
+      document.getElementById('bridgeAccount').focus();
+      return;
+    }
+    return bridgeAction('/start', { method: 'POST', body: JSON.stringify({ accounts: names }) });
+  }
   if (!/^[A-Za-z0-9._]{1,30}$/.test(account)) {
     toast('Pilih akun aktif dulu.', 'err');
     document.getElementById('bridgeAccount').focus();

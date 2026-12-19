@@ -237,9 +237,9 @@ Bridge membaca `.env` seperti `server.ts` dan memakai `PRSOCIAL_API_KEY` untuk a
 
 Cara pakai:
 
-- Buka dashboard, buka panel **Runner lokal**, pilih akun Instagram, lalu tekan **Mulai runner lokal**. Runner berjalan dengan `--watch`.
-- Profil browser akun harus sudah ada di `~/.prsocial-ig-<username>`. Login sekali dengan `npm run runner -- --login` atau `--auto-login` sebelum start dari bridge. Bila profil belum ada, bridge melaporkan error tanpa menjalankan runner.
-- Tekan **Hentikan runner** untuk mengirim SIGTERM ke grup proses runner. Bila belum berhenti dalam 8 detik, bridge mengirim SIGKILL.
+- Buka dashboard, buka panel **Runner lokal**, pilih satu akun atau **Semua akun aktif**, lalu tekan **Mulai runner lokal**. Satu akun berjalan dengan `--watch`. Mode semua akun berjalan **sequential**: bridge menjalankan satu pass runner per akun secara bergantian (default 1 order per giliran), berhenti sebentar, lalu lanjut ke akun berikutnya dan mengulang. Hanya satu Chromium aktif pada satu waktu.
+- Profil browser akun harus sudah ada di `~/.prsocial-ig-<username>`. Login sekali dengan `npm run runner -- --login` atau `--auto-login` sebelum start dari bridge. Pada mode satu akun, profil yang belum ada dilaporkan sebagai error tanpa menjalankan runner; pada mode semua akun, akun tanpa profil dilewati dan dicatat di log selama masih ada akun lain yang siap.
+- Tekan **Hentikan runner** untuk mengirim SIGTERM ke grup proses runner. Bila belum berhenti dalam 8 detik, bridge mengirim SIGKILL. Pada mode semua akun, stop membatalkan giliran berikutnya dan menghentikan proses yang sedang aktif.
 - Bridge mencatat PID di `~/.prsocial-bridge.pid` supaya dua instance tidak berjalan bersamaan, dan membersihkan proses anak saat `Ctrl+C` atau SIGTERM.
 - Log runner (40 baris terakhir) dan status proses tampil di panel **Runner lokal** dashboard.
 
@@ -247,6 +247,7 @@ Variabel bridge:
 
 - `PRSOCIAL_BRIDGE_POLL_MS` (default 3000): jeda polling ke Worker.
 - `PRSOCIAL_BRIDGE_RUNNER`: path lain ke `runner.mjs` (default `runner.mjs` di folder yang sama dengan `bridge.mjs`).
+- `PRSOCIAL_BRIDGE_ACCOUNT_PAUSE_MS` (default 30000): jeda antar-giliran akun pada mode semua akun.
 - `PRSOCIAL_DASHBOARD` (default `https://prsocial-dashboard.maceng.workers.dev`): URL Worker tujuan polling.
 
-Proses runner yang dijalankan bridge mewarisi environment bridge dengan `PRSOCIAL_PROFILE=~/.prsocial-ig-<username>`, `PRSOCIAL_DASHBOARD`, serta default `PRSOCIAL_WATCH_CYCLES=0`, `PRSOCIAL_MAX_ORDERS=0`, dan `PRSOCIAL_HEADLESS=0` (jendela browser terlihat) bila variabel itu belum diatur. Peringatan Terms of Service Instagram di bagian runner tetap berlaku untuk semua run yang dimulai dari bridge.
+Proses runner yang dijalankan bridge mewarisi environment bridge dengan `PRSOCIAL_PROFILE=~/.prsocial-ig-<username>`, `PRSOCIAL_DASHBOARD`, serta default `PRSOCIAL_WATCH_CYCLES=0`, `PRSOCIAL_MAX_ORDERS=0`, dan `PRSOCIAL_HEADLESS=0` (jendela browser terlihat) bila variabel itu belum diatur. Pada mode semua akun, tiap giliran memakai `PRSOCIAL_MAX_ORDERS=1` dan `PRSOCIAL_WAIT_REST=0` agar satu akun tidak menahan akun lain. Peringatan Terms of Service Instagram di bagian runner tetap berlaku untuk semua run yang dimulai dari bridge.

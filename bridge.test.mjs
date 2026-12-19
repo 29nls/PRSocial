@@ -38,6 +38,7 @@ test('state awal: offline, idle, command kosong', () => {
     seenAt: 0,
     state: 'idle',
     account: null,
+    accounts: [],
     pid: null,
     startedAt: null,
     exitCode: null,
@@ -54,6 +55,7 @@ test('state awal: offline, idle, command kosong', () => {
     bridge: {
       state: 'idle',
       account: null,
+      accounts: [],
       pid: null,
       startedAt: null,
       exitCode: null,
@@ -108,7 +110,7 @@ test('start membuat command pending dengan id berikutnya', () => {
   const res = startBridge(state, ACCOUNT, T + 5);
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
-  assert.deepEqual(state.command, { id: 1, action: 'start', account: ACCOUNT, createdAt: T + 5 });
+  assert.deepEqual(state.command, { id: 1, action: 'start', account: ACCOUNT, accounts: [ACCOUNT], createdAt: T + 5 });
   assert.equal(res.body.command.id, 1);
   assert.equal(res.body.command.action, 'start');
   assert.equal(res.body.online, true);
@@ -129,6 +131,28 @@ test('start ditolak saat ada command pending atau runner aktif', () => {
     const res = startBridge(state, ACCOUNT, T + 1);
     assert.equal(res.status, 409, lifecycleState);
     assert.equal(res.body.error, 'runner_busy', lifecycleState);
+  }
+});
+
+test('start menerima daftar akun sedangkan start tetap menolak daftar kosong atau rusak', () => {
+  const state = onlineState();
+  const res = startBridge(state, [ACCOUNT, 'akun_b', ACCOUNT], T + 7);
+  assert.equal(res.status, 200);
+  assert.deepEqual(state.command, {
+    id: 1,
+    action: 'start',
+    account: ACCOUNT,
+    accounts: [ACCOUNT, 'akun_b'],
+    createdAt: T + 7,
+  });
+  assert.deepEqual(res.body.command.accounts, [ACCOUNT, 'akun_b']);
+
+  for (const value of [[], ['akun_b', 'bad name'], ['x'.repeat(31)], Array.from({ length: 51 }, (_, i) => `akun${i}`)]) {
+    const fresh = onlineState();
+    const bad = startBridge(fresh, value, T + 1);
+    assert.equal(bad.status, 400, JSON.stringify(value));
+    assert.equal(bad.body.error, 'invalid_account');
+    assert.equal(fresh.command, null);
   }
 });
 
@@ -167,7 +191,7 @@ test('stop diizinkan saat running, starting, dan stopping', () => {
     pollBridge(state, { state: lifecycleState, account: ACCOUNT, pid: 99 }, T);
     const res = stopBridge(state, T + 2);
     assert.equal(res.status, 200, lifecycleState);
-    assert.deepEqual(state.command, { id: 1, action: 'stop', account: null, createdAt: T + 2 });
+    assert.deepEqual(state.command, { id: 1, action: 'stop', account: null, accounts: [], createdAt: T + 2 });
     assert.equal(res.body.command.action, 'stop');
   }
 });
@@ -207,6 +231,22 @@ test('poll memperbarui seenAt dan membersihkan semua field', () => {
   assert.equal(state.exitCode, null);
   assert.equal(state.lastError, null);
   assert.deepEqual(state.logs, ['satu', 'dua']);
+});
+
+test('poll menyaring daftar akun dan memakai account lama sebagai fallback', () => {
+  const state = initialBridgeState();
+  pollBridge(state, {
+    state: 'running',
+    account: ACCOUNT,
+    accounts: [ACCOUNT, 'akun_b', ACCOUNT],
+  }, T);
+  assert.deepEqual(state.accounts, [ACCOUNT, 'akun_b']);
+
+  pollBridge(state, { state: 'running', account: ACCOUNT, accounts: ['bad name', 7] }, T + 1);
+  assert.deepEqual(state.accounts, [ACCOUNT]);
+
+  pollBridge(state, { state: 'idle' }, T + 2);
+  assert.deepEqual(state.accounts, []);
 });
 
 test('poll memvalidasi state, account, pid, exitCode', () => {
@@ -309,6 +349,12 @@ test('restore menyusun ulang state tersimpan dan menolak data rusak', () => {
   const restored = restoreBridgeState(JSON.parse(JSON.stringify(state)));
   assert.deepEqual(restored, state);
 
+  const legacyCommand = restoreBridgeState({
+    state: 'idle',
+    command: { id: 3, action: 'start', account: ACCOUNT, createdAt: T },
+  });
+  assert.deepEqual(legacyCommand.command, { id: 3, action: 'start', account: ACCOUNT, accounts: [ACCOUNT], createdAt: T });
+
   const bad = restoreBridgeState({ seq: -1, seenAt: 'x', state: 'aneh', pid: 0, logs: 'x', command: { id: 0 } });
   assert.equal(bad.seq, 0);
   assert.equal(bad.seenAt, 0);
@@ -338,4 +384,13 @@ test('status view mengikuti state yang dipoll', () => {
   assert.deepEqual(view.bridge.logs, ['a']);
   view.bridge.logs.push('mutasi');
   assert.deepEqual(state.logs, ['a']);
+});
+
+test('status view menyalin daftar akun', () => {
+  const state = initialBridgeState();
+  pollBridge(state, { state: 'running', account: ACCOUNT, accounts: [ACCOUNT, 'akun_b'] }, T);
+  const view = bridgeStatus(state, T + 1);
+  assert.deepEqual(view.bridge.accounts, [ACCOUNT, 'akun_b']);
+  view.bridge.accounts.push('diubah');
+  assert.deepEqual(state.accounts, [ACCOUNT, 'akun_b']);
 });
