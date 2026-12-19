@@ -78,6 +78,12 @@ function loadKey() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jittered = (ms) => ms + Math.random() * JITTER_MS;
+// Jeda pendek setelah follow/like terkirim, sebelum browser ditutup dan
+// proses berikutnya berjalan. Memberi waktu Instagram mencatat aksi dan
+// menghindari dua aksi beruntun tanpa jeda.
+function postActionPause() {
+  return sleep(1000 + Math.random() * 1000);
+}
 
 // Angka env yang pasti masuk akal. NaN, non-finite, nol, dan negatif kembali ke
 // default tercatat: Number('abc') yang dulu lolos membuat MAX_ORDERS tanpa batas
@@ -715,6 +721,12 @@ export const LIKE_LABELS = {
 export const COMMENT_LABELS = ['comment', 'komentar', 'comentar'];
 export const SHARE_LABELS = ['share', 'bagikan', 'compartir', 'compartilhar'];
 export const MESSAGE_LABELS = ['message', 'email', 'pesan', 'kirim pesan'];
+// Profil publik tertentu tidak menampilkan tombol Message (terukur
+// 2026-12-19: Follow selebar baris di samping Similar accounts), jadi
+// Similar accounts menjadi penanda kedua yang sah untuk baris aksi profil.
+// Profil private tidak punya Message maupun Similar accounts, hanya Follow.
+export const SIMILAR_LABELS = ['similar accounts', 'akun serupa', 'cuentas similares', 'contas semelhantes'];
+const FOLLOW_ROW_MARKERS = [...MESSAGE_LABELS, ...SIMILAR_LABELS];
 // Satu kontrol follow bisa berlabel ikuti/mengikuti/diminta: untuk menemukan
 // baris aksi profil, ketiga kelompok itu sama-sama berarti "kontrol follow".
 const FOLLOW_ANY = [...FOLLOW_LABELS.already, ...FOLLOW_LABELS.requested, ...FOLLOW_LABELS.follow];
@@ -901,10 +913,12 @@ export function pickScope(candidates, groups) {
   return best ? best.index : null;
 }
 
-// Baris aksi profil: kontrol pesan (Message/Email/Pesan) berdampingan dengan
-// kontrol follow. Bukan header, karena carousel rekomendasi ada di dalamnya.
+// Baris aksi profil: kontrol pesan (Message/Email/Pesan) atau Similar accounts
+// berdampingan dengan kontrol follow. Bukan header, karena carousel rekomendasi
+// ada di dalamnya. Similar accounts menutup profil publik yang tombol
+// Message-nya tidak dirender; profil private tetap tidak punya keduanya.
 export function pickFollowScope(candidates) {
-  return pickScope(candidates, [MESSAGE_LABELS, FOLLOW_ANY]);
+  return pickScope(candidates, [FOLLOW_ROW_MARKERS, FOLLOW_ANY]);
 }
 
 // Action bar post: kontrol komentar berdampingan dengan kontrol bagikan.
@@ -1132,14 +1146,14 @@ async function doFollow(page, username) {
       : code === 'profile_not_found'
         ? 'halaman profil tidak tersedia, akun mungkin dihapus atau berganti nama'
         : snapshot.scopeFound === false
-          ? 'baris aksi profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Message/Follow'
+          ? 'baris aksi profil tidak ditemukan, bentuk halaman mungkin berubah: periksa selector Message/Similar accounts/Follow'
           : 'tombol Follow tidak ditemukan di baris aksi profil (halaman mungkin belum termuat)';
     return { ok: false, note, code };
   }
 
   const target = pickFollow(snapshot.buttons);
   if (!target) {
-    return postActionFailure(page, 'tidak ada tombol Follow di baris aksi profil, bentuk halaman mungkin berubah: periksa selector Message/Follow');
+    return postActionFailure(page, 'tidak ada tombol Follow di baris aksi profil, bentuk halaman mungkin berubah: periksa selector Message/Similar accounts/Follow');
   }
   const clicked = await clickMarked(page, 'data-prsocial-follow', target);
   if (!clicked) return postActionFailure(page, 'klik Follow gagal');
@@ -1151,10 +1165,16 @@ async function doFollow(page, username) {
     await sleep(2000);
     after = followState(await readFollowSnapshot(page));
   }
-  if (after === 'already' || after === 'requested') return { ok: true, note: 'follow terkirim' };
+  if (after === 'already' || after === 'requested') {
+    await postActionPause();
+    return { ok: true, note: 'follow terkirim' };
+  }
   // Satu muat ulang: follow yang berhasil sering baru terbaca sesudahnya.
   const retry = await rereadAfterAction(page, async () => followState(await readFollowSnapshot(page)), ['already', 'requested']);
-  if (retry.state === 'already' || retry.state === 'requested') return { ok: true, note: 'follow terkirim (terbaca setelah muat ulang)' };
+  if (retry.state === 'already' || retry.state === 'requested') {
+    await postActionPause();
+    return { ok: true, note: 'follow terkirim (terbaca setelah muat ulang)' };
+  }
   return postActionFailure(page, 'status follow tidak berubah setelah klik');
 }
 
@@ -1197,10 +1217,16 @@ async function doLike(page, shortcode) {
     await sleep(2000);
     after = likeState(await readLikeSnapshot(page));
   }
-  if (after === 'already') return { ok: true, note: 'like terkirim' };
+  if (after === 'already') {
+    await postActionPause();
+    return { ok: true, note: 'like terkirim' };
+  }
   // Satu muat ulang: like yang berhasil sering baru terbaca sesudahnya.
   const retry = await rereadAfterAction(page, async () => likeState(await readLikeSnapshot(page)), ['already']);
-  if (retry.state === 'already') return { ok: true, note: 'like terkirim (terbaca setelah muat ulang)' };
+  if (retry.state === 'already') {
+    await postActionPause();
+    return { ok: true, note: 'like terkirim (terbaca setelah muat ulang)' };
+  }
   return postActionFailure(page, 'status like tidak berubah');
 }
 

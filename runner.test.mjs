@@ -303,6 +303,22 @@ test('container scope: yang terdalam dipilih, bukan header atau main', () => {
   assert.equal(pickFollowScope([]), null);
 });
 
+test('profil publik tanpa tombol Message memakai Similar accounts sebagai penanda scope', () => {
+  // Terukur 2026-12-19: @kebe221 dan @a___lzb menampilkan Follow selebar baris
+  // di samping Similar accounts, tanpa tombol Message. Baris aksi tetap
+  // dikenali, yang dipilih container terdalam, bukan header yang lebih lebar.
+  assert.equal(pickFollowScope([
+    { index: 0, depth: 6, labels: ['Options', 'Follow', 'Similar accounts'] },
+    { index: 1, depth: 9, labels: ['Follow', 'Similar accounts'] },
+  ]), 1);
+  // Profil private hanya punya Follow: tetap bukan scope, order dilepas aman.
+  assert.equal(pickFollowScope([{ index: 0, depth: 8, labels: ['Options', 'Follow'] }]), null);
+  // Similar accounts sendirian bukan baris aksi; tetap butuh kontrol follow.
+  assert.equal(pickFollowScope([{ index: 0, depth: 8, labels: ['Similar accounts'] }]), null);
+  // Container dengan Follow dan label lain tidak cukup.
+  assert.equal(pickFollowScope([{ index: 0, depth: 8, labels: ['Follow', 'Options'] }]), null);
+});
+
 test('tombol like yang sudah pressed tidak pernah dipilih', () => {
   // Mengklik tombol pressed justru melepas like post target.
   assert.equal(pickLike([{ ariaLabel: 'Unlike', pressed: true, inArticle: true }]), null);
