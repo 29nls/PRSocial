@@ -1,6 +1,7 @@
 // Self-check runner: node --test runner.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pickSingleFollowButton } from './runner.mjs';
 import { parseTarget, canTakeFollow, classifyFailure, journalLine, parseJournalRecords, releaseRecord, parseWatchCycles, parseMaxOrders, logFileName, oldLogsToDelete, followState, likeState, pickFollow, pickLike, pickFollowScope, pickLikeScope, followFailureCode, actionFailureCode, earlyFollowOutcome, profilePageMarkers, PROFILE_PAGE_MARKERS, FOLLOW_LABELS, LIKE_LABELS, confirmWindowState, shouldRefreshConfirm, settleConfirm, confirmRefreshUsed, LOGIN_FORM_SELECTORS, gatherFailureEvidence, postActionFailure, danglingOrders, parseEnvNumber, sessionAbort, prepareAccount, settledAccountFor, parseIgCredentials, loginOutcome, parseNopechaKey, captchaSolverEnabled, pickCaptchaGridSize, buildRecognitionRequest, parseRecognitionGrid, describeNopechaError, describeFrames, pickChromeBinary, safeUrl, sanitizeBodySnippet } from './runner.mjs';
 
 test('profil Instagram dikenali', () => {
@@ -292,15 +293,39 @@ test('container scope: yang terdalam dipilih, bukan header atau main', () => {
     { index: 1, depth: 9, labels: ['Following', 'Message'] },
   ]), 1);
   // Action bar post: Like 16x16 milik komentar tidak satu container dengan
-  // Share, jadi hanya bar yang memuat Comment+Share yang terpilih.
+  // Share, jadi hanya bar yang memuat Like+Share yang terpilih.
   assert.equal(pickLikeScope([
     { index: 0, depth: 6, labels: ['Comment', 'Reply', 'Like'] },
     { index: 1, depth: 8, labels: ['Like', 'Comment', 'Repost', 'Share post by hitam_20_00'] },
+  ]), 1);
+  // Post dengan komentar dimatikan tidak merender tombol Comment; bar tetap
+  // dikenali dari Like/Unlike bersama Share.
+  assert.equal(pickLikeScope([
+    { index: 0, depth: 4, labels: ['More options', 'Save'] },
+    { index: 1, depth: 8, labels: ['Like', 'Repost', 'Share post by alyaska.archive', 'Save'] },
   ]), 1);
   // Tidak ada container yang memuat pasangan penanda berarti tidak ada scope.
   assert.equal(pickLikeScope([{ index: 0, depth: 4, labels: ['Like', 'Comment'] }]), null);
   assert.equal(pickFollowScope([{ index: 0, depth: 4, labels: ['Following'] }]), null);
   assert.equal(pickFollowScope([]), null);
+});
+
+test('profil publik dengan satu tombol Follow lebar tetap punya scope', () => {
+  // Terukur 2026-12-19: @_taynaraenelly hanya merender Follow selebar header.
+  const wide = { index: 2, text: 'Follow', ariaLabel: '', width: 637, height: 44 };
+  assert.equal(pickSingleFollowButton([{ index: 0, text: 'Options', ariaLabel: '', width: 32, height: 32 }, wide], 637), wide);
+  // Carousel dengan beberapa tombol follow kecil tidak boleh dipilih.
+  assert.equal(pickSingleFollowButton([
+    { index: 1, text: 'Follow', ariaLabel: '', width: 110, height: 32 },
+    { index: 2, text: 'Follow', ariaLabel: '', width: 110, height: 32 },
+  ], 637), null);
+  // Following/Requested tetap dikenali agar statusnya already/requested,
+  // tetapi pickFollow tidak pernah memilihnya untuk diklik.
+  const following = { index: 1, text: 'Following', ariaLabel: '', width: 637, height: 44 };
+  assert.equal(pickSingleFollowButton([following], 637), following);
+  assert.equal(pickFollow([{ ...following, inScope: true }]), null);
+  assert.equal(pickSingleFollowButton([{ index: 1, text: 'Requested', ariaLabel: '', width: 637, height: 44 }], 637).text, 'Requested');
+  assert.equal(pickSingleFollowButton([wide], 0), null);
 });
 
 test('profil publik tanpa tombol Message memakai Similar accounts sebagai penanda scope', () => {

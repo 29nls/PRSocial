@@ -52,7 +52,7 @@ const STOP_GRACE_MS = 8000;
 const ERROR_LOG_INTERVAL_MS = 60000;
 const ACCOUNT_PAUSE_MS = (() => {
   const value = Number(process.env.PRSOCIAL_BRIDGE_ACCOUNT_PAUSE_MS);
-  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 30000;
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 1000;
 })();
 
 const status = {

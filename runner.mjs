@@ -921,9 +921,63 @@ export function pickFollowScope(candidates) {
   return pickScope(candidates, [FOLLOW_ROW_MARKERS, FOLLOW_ANY]);
 }
 
-// Action bar post: kontrol komentar berdampingan dengan kontrol bagikan.
+// Sebagian profil publik hanya merender satu tombol Follow selebar header
+// tanpa Message maupun Similar accounts (terukur 2026-12-19 pada
+// @_taynaraenelly). Tombol itu sah dipakai bila benar-benar satu-satunya
+// kontrol follow lebar di header; carousel rekomendasi punya tombol kecil dan
+// tidak lolos syarat lebar. Profil private tetap ditolak oleh markers.
+export function pickSingleFollowButton(controls, headerWidth) {
+  const list = Array.isArray(controls) ? controls : [];
+  const width = Number(headerWidth) || 0;
+  if (width <= 0) return null;
+  // Following/Requested juga harus ikut dikembalikan supaya followState
+  // melaporkan already/requested, bukan scope hilang. pickFollow tetap
+  // menolak tombol itu sehingga tidak ada klik.
+  const usable = (b) => !!b
+    && (labelMatch(FOLLOW_ANY, b.text) || labelMatch(FOLLOW_ANY, b.ariaLabel))
+    && Number(b.width) >= width * 0.5 && Number(b.height) >= 36;
+  const wide = list.filter(usable);
+  return wide.length === 1 ? wide[0] : null;
+}
+
+async function collectSingleFollow(page) {
+  return page.evaluate(() => {
+    const root = document.querySelector('header');
+    if (!root) return { headerWidth: 0, controls: [] };
+    for (const el of document.querySelectorAll('[data-prsocial-follow]')) el.removeAttribute('data-prsocial-follow');
+    const ariaOf = (el) => {
+      const own = el.getAttribute('aria-label');
+      if (own) return own;
+      const svg = el.querySelector('svg[aria-label]');
+      return svg ? svg.getAttribute('aria-label') || '' : '';
+    };
+    const headerWidth = root.getBoundingClientRect().width;
+    const nodes = [...root.querySelectorAll('button, div[role="button"]')].slice(0, 200);
+    return {
+      headerWidth,
+      controls: nodes.map((el, index) => {
+        el.setAttribute('data-prsocial-follow', String(index));
+        const rect = el.getBoundingClientRect();
+        return {
+          index,
+          text: (el.textContent || '').trim(),
+          ariaLabel: ariaOf(el).trim(),
+          pressed: false,
+          inScope: false,
+          width: rect.width,
+          height: rect.height,
+        };
+      }),
+    };
+  });
+}
+
+// Action bar post: kontrol suka berdampingan dengan kontrol bagikan. Tombol
+// komentar tidak selalu dirender (terukur 2026-12-19 pada post DhCvoKzNZxb),
+// jadi Like/Unlike dipakai sebagai penanda yang selalu ada.
+const POST_ACTION_LIKE = [...LIKE_LABELS.like, ...LIKE_LABELS.already];
 export function pickLikeScope(candidates) {
-  return pickScope(candidates, [COMMENT_LABELS, SHARE_LABELS]);
+  return pickScope(candidates, [POST_ACTION_LIKE, SHARE_LABELS]);
 }
 
 // Kolektor kandidat container. Sisi halaman TIDAK memutuskan label apa pun: ia
@@ -1036,7 +1090,14 @@ export async function readFollowSnapshot(page) {
   const markers = profilePageMarkers(scan.bodyText);
   if (!scan.scopeFound) return { scopeFound: false, buttons: [], markers };
   const row = pickFollowScope(scan.candidates);
-  if (row === null) return { scopeFound: false, buttons: [], markers };
+  if (row === null) {
+    if (!markers.privateProfile && !markers.unavailable) {
+      const single = await collectSingleFollow(page);
+      const btn = pickSingleFollowButton(single.controls, single.headerWidth);
+      if (btn) return { scopeFound: true, buttons: [{ ...btn, inScope: true }], markers };
+    }
+    return { scopeFound: false, buttons: [], markers };
+  }
   const collected = await collectIn(page, {
     containerAttr: 'data-prsocial-follow-row',
     containerIndex: row,
@@ -2278,9 +2339,11 @@ async function main() {
             }
           }
 
-          const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
-          log(`Jeda ${Math.round(gap / 1000)} dtk.`);
-          await sleep(gap);
+          if (done < MAX_ORDERS) {
+            const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
+            log(`Jeda ${Math.round(gap / 1000)} dtk.`);
+            await sleep(gap);
+          }
         }
       }
     }
@@ -2480,9 +2543,11 @@ async function main() {
               }
             }
 
-            const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
-            log(`Jeda ${Math.round(gap / 1000)} dtk sebelum order berikut.`);
-            await sleep(gap);
+            if (done < MAX_ORDERS) {
+              const gap = jittered((service.delay || 15) * 1000 * DELAY_MULT);
+              log(`Jeda ${Math.round(gap / 1000)} dtk sebelum order berikut.`);
+              await sleep(gap);
+            }
           }
         }
       }
