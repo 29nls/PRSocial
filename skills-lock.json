@@ -55,6 +55,14 @@
       "skillPath": "skills/antislop-ui/SKILL.md",
       "source": "miqdadbadjuber/anti-slop",
       "sourceType": "github"
+    },
+    "karpathy-guidelines": {
+      "commit": "2c606141936f1eeef17fa3043a72095b4765b9c2",
+      "computedHash": "e64131803b0a34b8c39afc11338a74f8305cf8f69f750620bdf6cb38f6865c52",
+      "installMode": "copy",
+      "skillPath": "skills/karpathy-guidelines/SKILL.md",
+      "source": "multica-ai/andrej-karpathy-skills",
+      "sourceType": "github"
     }
   },
   "version": 2
